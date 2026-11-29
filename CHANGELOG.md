@@ -6,6 +6,14 @@ in `custom_components/breville_cooking/manifest.json`. Add entries under
 version's, and publishes it as the release notes' Highlights.
 
 ## Unreleased
+- **Time remaining counts down on the Joule Turbo and Joule Oven.** These
+  appliances report when their timer will end, not the time left, and report
+  again only when something else changes. Time remaining stayed where the last
+  report left it, which could be for a long time while a Joule Turbo held its
+  temperature. Home Assistant now works it out again every 30 seconds while the
+  timer runs. **Cook end** comes from the timer's end, so it no longer moves by a
+  minute from one report to the next.
+  ([#2](https://github.com/kedube/ha-breville-cooking/issues/2))
 
 ## 0.14 — 2026-11-17
 ### Joule

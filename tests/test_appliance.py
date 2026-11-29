@@ -416,6 +416,34 @@ class TestTaskEngine:
         assert status.time_remaining_s == expected
         assert (status.ends_at is None) == (expected == 0)
 
+    def test_running_timer_end(self) -> None:
+        """The end holds from report to report, for the time left to be counted down to (issue #2)."""
+        # Sampled with 900 s left, 100.6 s ago: it runs out at 21:45:30.4.
+        sampled = NOW.timestamp() - 100.6
+        end = datetime.fromtimestamp(sampled + 900, UTC)
+        shadow = {**OVEN_SHADOW, "timers": [
+            {"id": 1, "state": 1, "down_from_n": 1080, "now": 900, "timestamp": sampled},
+        ]}
+        first = parse_status(MODEL_BOV950, shadow, NOW)
+        assert (first.time_remaining_s, first.timer_end) == (799, end)
+        later = parse_status(MODEL_BOV950, shadow, NOW + timedelta(seconds=45.5), previous=first)
+        assert (later.time_remaining_s, later.timer_end) == (753, end)
+        # Cook end is the timer's end to the minute, whenever it's worked out: the
+        # whole seconds left, added to the time, would round to 21:46, then 21:45.
+        assert first.ends_at == later.ends_at == datetime(2026, 10, 23, 21, 46, tzinfo=UTC)
+
+        paused = {**shadow, "timers": [{**shadow["timers"][0], "state": 2}]}
+        assert parse_status(MODEL_BOV950, paused, NOW).timer_end is None
+        unsampled = {**shadow, "timers": [{**shadow["timers"][0], "timestamp": 0}]}
+        assert parse_status(MODEL_BOV950, unsampled, NOW).timer_end is None
+
+    def test_timer_from_a_clock_a_little_ahead(self) -> None:
+        """A timer that has just started, seen by a clock 3 s behind the appliance's: all of it is left."""
+        timer = {"id": 1, "state": 1, "down_from_n": 1080, "now": 1080, "timestamp": NOW.timestamp() + 3}
+        status = parse_status(MODEL_BOV950, {**OVEN_SHADOW, "timers": [timer]}, NOW)
+        assert status.time_remaining_s == 1080
+        assert status.timer_end == NOW + timedelta(seconds=1083)
+
     def test_skip_timer_value_means_no_timer(self) -> None:
         shadow = {**OVEN_SHADOW, "timers": [{"id": 1, "state": 1, "down_from_n": 388803, "now": 5}]}
         assert parse_status(MODEL_BOV950, shadow).time_remaining_s is None

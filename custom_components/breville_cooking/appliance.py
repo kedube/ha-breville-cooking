@@ -321,6 +321,10 @@ class ApplianceStatus:
     time_remaining_s: int | None = None
     cook_time_s: int | None = None
     ends_at: datetime | None = None
+    # When a running timer runs out, from when the appliance sampled its time
+    # left; None when the report doesn't say. Between reports, the time left
+    # is counted down to it.
+    timer_end: datetime | None = None
     mode: str | None = None  # reported mode option
     convection: str | None = None
     door_open: bool | None = None
@@ -417,15 +421,17 @@ def oven_preheat_target(sensor_target_c: float) -> float:
     return 0.9 * sensor_target_c if sensor_target_c <= 150 else sensor_target_c - 15
 
 
-def _ends_at(now: datetime, remaining: int | None) -> datetime | None:
+def _ends_at(now: datetime, remaining: int | None, end: datetime | None = None) -> datetime | None:
+    """When the cook ends, to the minute: at `end` when the appliance's timer
+    says, else `remaining` seconds from now."""
     if not remaining:
         return None
     try:
-        end = now + timedelta(seconds=remaining)
+        end = end or now + timedelta(seconds=remaining)
+        # Round to the minute so the timestamp doesn't change with every update.
+        return (end + timedelta(seconds=30)).replace(second=0, microsecond=0)
     except OverflowError:  # past the year 9999: not a real timer
         return None
-    # Round to the minute so the timestamp doesn't change with every update.
-    return (end + timedelta(seconds=30)).replace(second=0, microsecond=0)
 
 
 def parse_status(
@@ -503,7 +509,8 @@ def _timer_ran_out(timer: dict[str, Any] | None, now: datetime) -> bool:
         return False
     if _int(timer.get("down_from_n")) in (None, SKIP_TIMER_VALUE):
         return False
-    return _running_remaining(timer, _int(timer.get("now")) or 0, now) <= TIMER_END_SLACK_S
+    remaining, _ = _running_remaining(timer, now)
+    return remaining <= TIMER_END_SLACK_S
 
 
 def _shadow_index(s: dict[str, Any], key: str, short: str) -> Any:
@@ -669,8 +676,8 @@ def _parse_task_engine(
             if timer.get("state") in (TimerState.RUNNING, TimerState.PAUSED):
                 remaining = _int(timer.get("now")) or 0
                 if timer.get("state") == TimerState.RUNNING:
-                    remaining = _running_remaining(timer, remaining, now)
-                    status.ends_at = _ends_at(now, remaining)
+                    remaining, status.timer_end = _running_remaining(timer, now)
+                    status.ends_at = _ends_at(now, remaining, status.timer_end)
                 status.time_remaining_s = remaining
     return status
 
@@ -691,20 +698,33 @@ def _target_temp_c(
     return _num(heater.get("temp_sp", legacy.get("setpoint"))) or None
 
 
-def _running_remaining(timer: dict[str, Any], remaining: int, now: datetime) -> int:
-    """Seconds left on a running timer, worked out as the app does.
+def _running_remaining(timer: dict[str, Any], now: datetime) -> tuple[int, datetime | None]:
+    """Seconds left on a running timer, and when it runs out, worked out as the app does.
 
     `now` is the seconds left when the appliance sampled it, at `timestamp`
     (epoch seconds), so a report that arrives late is corrected for the delay.
+    These fields change only when the timer starts, pauses or resumes (issue
+    #1), so the end holds until then. It's None when the report doesn't say
+    when it sampled the time left, or says something impossible: the time left
+    is then `now` as reported.
     """
+    remaining = _int(timer.get("now")) or 0
     sampled = _num(timer.get("timestamp"))
     if not sampled or timer.get("now") is None:
-        return remaining
-    left = int(sampled + remaining - now.timestamp())
-    # Ignore impossible values, such as from a clock that's far off.
-    if left > (_num(timer.get("down_from_n")) or 0):
-        return remaining
-    return max(left, 0)
+        return remaining, None
+    end = sampled + remaining
+    left = int(end - now.timestamp())
+    length = _int(timer.get("down_from_n")) or 0
+    # Ignore impossible values, such as from a clock that's far off or a
+    # timestamp in milliseconds. A clock a few seconds behind the appliance's
+    # sees a timer that has just started with a little more than its length.
+    if left > length + TIMER_END_SLACK_S:
+        return remaining, None
+    left = max(0, min(left, length))
+    try:
+        return left, datetime.fromtimestamp(end, UTC)
+    except (OverflowError, OSError, ValueError):  # long before the year 1
+        return left, None
 
 
 # -- state tracking -------------------------------------------------------------

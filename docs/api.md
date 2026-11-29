@@ -787,7 +787,8 @@ A running timer ends at `timestamp + now`. The app works out the time left from
 that, so a late message still gives the right time. A paused timer has `now`
 seconds left. The oven only sent new `timestamp` and `now` values when the
 timer started, paused or carried on. Its cook ended at exactly `timestamp +
-now`. One other project reads `timestamp` as the time the timer started, but
+now`. Nothing in the messages counts down, so a client works the time left out
+itself between messages. One other project reads `timestamp` as the time the timer started, but
 the oven's timers show it's the time `now` was sampled.
 
 ## Limits

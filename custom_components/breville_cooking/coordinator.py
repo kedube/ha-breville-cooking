@@ -7,6 +7,7 @@ from collections import deque
 from collections.abc import Awaitable
 import contextlib
 from dataclasses import dataclass, field
+from datetime import datetime
 import logging
 import time
 from typing import TYPE_CHECKING, Any, TypeVar
@@ -15,13 +16,14 @@ import aiohttp
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import UnitOfTemperature
-from homeassistant.core import HomeAssistant, callback
+from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
 from homeassistant.exceptions import (
     ConfigEntryAuthFailed,
     HomeAssistantError,
     ServiceValidationError,
 )
 from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers.event import async_call_later
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
 from homeassistant.util.unit_conversion import TemperatureConverter
@@ -76,6 +78,13 @@ _T = TypeVar("_T")
 # Seconds a cook stays Ready for food before Start timer automatically presses Continue.
 AUTO_START_GRACE_S = 3.0
 
+# An appliance reports its timer's end, not the time left, and may not report
+# again for a long while (issue #2): Time remaining is worked out again each
+# time another half minute has gone, so the minutes shown change on time.
+COUNTDOWN_STEP_S = 30
+# How long after each half minute, so the time left is worked out just after it.
+COUNTDOWN_MARGIN_S = 0.1
+
 
 def sidebar_panel_enabled(entry: ConfigEntry) -> bool:
     """The sidebar panel shows the entry's appliances unless it's turned off."""
@@ -101,6 +110,8 @@ class Appliance:
     )
     # A cook Home Assistant started whose timer it starts itself (see AutoStart).
     auto_start: AutoStart | None = None
+    # Cancels the next countdown of a running timer's time left.
+    cancel_countdown: CALLBACK_TYPE | None = field(default=None, repr=False, compare=False)
 
 
 class BrevilleCoordinator(DataUpdateCoordinator[dict[str, Appliance]]):
@@ -173,10 +184,17 @@ class BrevilleCoordinator(DataUpdateCoordinator[dict[str, Appliance]]):
                     await socket.subscribe(appliance.serial, appliance.model)
         return self.appliances
 
+    async def async_shutdown(self) -> None:
+        """Stop refreshing, and counting down."""
+        await super().async_shutdown()
+        for appliance in self.appliances.values():
+            self._stop_countdown(appliance)
+
     async def async_remove_appliance(self, serial: str) -> None:
         """Forget an appliance whose device was deleted."""
-        if self.appliances.pop(serial, None) is None:
+        if (appliance := self.appliances.pop(serial, None)) is None:
             return
+        self._stop_countdown(appliance)
         if self._socket is not None and self._socket.connected:
             with contextlib.suppress(BrevilleError, aiohttp.ClientError):
                 await self._socket.unsubscribe(serial)
@@ -269,11 +287,56 @@ class BrevilleCoordinator(DataUpdateCoordinator[dict[str, Appliance]]):
         if appliance.status.firmware and appliance.status.firmware != firmware:
             self._update_sw_version(appliance)
         self._check_auto_start(appliance)
+        self._schedule_countdown(appliance)
+        self._update_appliance_listeners(appliance)
+
+    @callback
+    def _update_appliance_listeners(self, appliance: Appliance) -> None:
+        """Tell the appliance's entities of its new status."""
         self.updating_serial = appliance.serial
         try:
             self.async_update_listeners()
         finally:
             self.updating_serial = None
+
+    # -- counting down -----------------------------------------------------
+
+    @callback
+    def _schedule_countdown(self, appliance: Appliance) -> None:
+        """Work out a running timer's time left again just after the next half minute of it."""
+        self._stop_countdown(appliance)
+        if (end := appliance.status.timer_end) is None:
+            return
+        left = (end - dt_util.utcnow()).total_seconds()
+        if left <= 0:
+            return
+
+        @callback
+        def count_down(_now: datetime) -> None:
+            appliance.cancel_countdown = None
+            self._count_down(appliance)
+
+        appliance.cancel_countdown = async_call_later(
+            self.hass, left % COUNTDOWN_STEP_S + COUNTDOWN_MARGIN_S, count_down
+        )
+
+    @callback
+    def _stop_countdown(self, appliance: Appliance) -> None:
+        if appliance.cancel_countdown is not None:
+            appliance.cancel_countdown()
+            appliance.cancel_countdown = None
+
+    @callback
+    def _count_down(self, appliance: Appliance) -> None:
+        """The appliance's status as of now, from the state it last reported."""
+        if self.appliances.get(appliance.serial) is not appliance:
+            return
+        status = parse_status(appliance.model, appliance.state, previous=appliance.status)
+        if status != appliance.status:
+            appliance.status = status
+            self._check_auto_start(appliance)
+            self._update_appliance_listeners(appliance)
+        self._schedule_countdown(appliance)
 
     @callback
     def _check_auto_start(self, appliance: Appliance) -> None:

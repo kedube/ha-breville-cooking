@@ -19,7 +19,7 @@ from homeassistant.helpers.json import ExtendedJSONEncoder
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import dt as dt_util
 from homeassistant.util.unit_system import US_CUSTOMARY_SYSTEM
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant_custom_component.common import MockConfigEntry, async_fire_time_changed
 
 from custom_components.breville_cooking import async_remove_config_entry_device
 from custom_components.breville_cooking.api import BrevilleApiError, BrevilleAuthError, BrevilleError
@@ -250,6 +250,68 @@ async def test_the_joule_turbo_is_tested(
     await call(hass, "number", "set_value", "number.turbo_target_temperature", value=60)
     client.update_cook.assert_awaited_once()
     await hass.config_entries.async_unload(entry.entry_id)
+
+
+def turbo_timer(version: int, **timer) -> dict:
+    """The cooking Joule Turbo's report of its timer."""
+    reported = {**TURBO_COOKING["data"]["reported"], "timers": [{"id": 1, "down_from_n": 3600, **timer}]}
+    return {**TURBO_COOKING, "version": version, "data": {"reported": reported}}
+
+
+async def pass_time(hass: HomeAssistant, freezer, seconds: int) -> None:
+    """Let `seconds` go by, a second at a time, firing timers as they come due."""
+    for _ in range(seconds):
+        freezer.tick(timedelta(seconds=1))
+        async_fire_time_changed(hass)
+        await hass.async_block_till_done()
+
+
+def seconds_left(hass: HomeAssistant) -> float:
+    return float(hass.states.get("sensor.turbo_time_remaining").state) * 60
+
+
+async def test_time_remaining_counts_down_between_reports(
+    hass: HomeAssistant, socket: FakeSocket, client: MagicMock, freezer
+) -> None:
+    """Reported with its end, the timer counts down without another report (issue #2)."""
+    entry = await setup_turbo(hass, client)
+    started = dt_util.utcnow().timestamp()
+    await push(hass, socket, TURBO_IDLE, turbo_timer(11, state=1, now=3600, timestamp=started))
+    assert seconds_left(hass) == 3600
+    cook_end = hass.states.get("sensor.turbo_cook_end").state
+
+    # Worked out again just after each half minute left: 3599, 3569, 3539.
+    await pass_time(hass, freezer, 75)
+    assert seconds_left(hass) == pytest.approx(3539, abs=0.01)
+    assert hass.states.get("sensor.turbo_cook_end").state == cook_end
+
+    # Paused, the time left holds.
+    paused = started + 75
+    await push(hass, socket, turbo_timer(12, state=2, now=3525, timestamp=paused))
+    assert seconds_left(hass) == pytest.approx(3525, abs=0.01)
+    assert hass.states.get("sensor.turbo_cook_end").state == STATE_UNKNOWN
+    await pass_time(hass, freezer, 45)
+    assert seconds_left(hass) == pytest.approx(3525, abs=0.01)
+
+    # Resumed with 40 s left, it counts down to the end, then stops.
+    await push(hass, socket, turbo_timer(13, state=1, now=40, timestamp=dt_util.utcnow().timestamp()))
+    await pass_time(hass, freezer, 45)
+    assert seconds_left(hass) == 0
+    assert hass.states.get("sensor.turbo_cook_end").state == STATE_UNKNOWN
+    assert entry.runtime_data.appliances[TURBO].cancel_countdown is None
+    await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_countdown_stops_on_unload(
+    hass: HomeAssistant, socket: FakeSocket, client: MagicMock
+) -> None:
+    entry = await setup_turbo(hass, client)
+    started = dt_util.utcnow().timestamp()
+    await push(hass, socket, TURBO_IDLE, turbo_timer(11, state=1, now=3600, timestamp=started))
+    appliance = entry.runtime_data.appliances[TURBO]
+    assert appliance.cancel_countdown is not None
+    await hass.config_entries.async_unload(entry.entry_id)
+    assert appliance.cancel_countdown is None
 
 
 async def test_the_oven_is_tested(
