@@ -6,6 +6,8 @@ in `custom_components/breville_cooking/manifest.json`. Add entries under
 version's, and publishes it as the release notes' Highlights.
 
 ## Unreleased
+
+## 0.16 — 2026-11-29
 - **A Joule Turbo cook whose timer has run out shows Done.** Status showed
   Ready for food instead, and the sidebar panel said to add the food. The Turbo
   resets its timer when it runs out and goes on holding the water at
