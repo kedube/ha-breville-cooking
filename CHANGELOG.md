@@ -6,6 +6,8 @@ in `custom_components/breville_cooking/manifest.json`. Add entries under
 version's, and publishes it as the release notes' Highlights.
 
 ## Unreleased
+
+## 0.15 — 2026-11-29
 - **Time remaining counts down on the Joule Turbo and Joule Oven.** These
   appliances report when their timer will end, not the time left, and report
   again only when something else changes. Time remaining stayed where the last
