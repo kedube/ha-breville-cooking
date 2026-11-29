@@ -6,6 +6,14 @@ in `custom_components/breville_cooking/manifest.json`. Add entries under
 version's, and publishes it as the release notes' Highlights.
 
 ## Unreleased
+- **A Joule Turbo cook whose timer has run out shows Done.** Status showed
+  Ready for food instead, and the sidebar panel said to add the food. The Turbo
+  resets its timer when it runs out and goes on holding the water at
+  temperature, which Home Assistant didn't recognize as the end of the cook.
+  ([#2](https://github.com/kedube/ha-breville-cooking/issues/2))
+- **The Joule Turbo's device page shows its firmware version.** The Turbo
+  reports only its Wi-Fi module's firmware, which Home Assistant didn't read.
+  ([#2](https://github.com/kedube/ha-breville-cooking/issues/2))
 
 ## 0.15 — 2026-11-29
 - **Time remaining counts down on the Joule Turbo and Joule Oven.** These

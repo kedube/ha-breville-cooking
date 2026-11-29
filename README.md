@@ -535,6 +535,14 @@ the cloud) and cooks started on the oven itself, caught the oven's serial
 number leaking into diagnostics, and showed that a running oven cook can't be
 changed. The oven is marked as tested because of that work.
 
+Thanks to [mlamb01](https://github.com/mlamb01) for reporting that Time
+remaining stood still on a Joule Turbo, and for the diagnostics that showed why
+([#2](https://github.com/kedube/ha-breville-cooking/issues/2)). Those
+diagnostics were the first look at what a real Turbo sends. They confirmed how
+its timer works, caught a finished cook showing Ready for food, and verified
+starting a cook, holding a temperature, Continue, changing the temperature and
+stopping on the Turbo.
+
 ## Trademarks
 
 Breville, Breville+ and their logos are trademarks of Breville. The icon and

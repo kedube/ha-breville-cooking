@@ -374,6 +374,69 @@ class TestRealOven:
         assert not default_settings(MODEL_CSJ100).auto_start_timer
 
 
+# A real Joule Turbo (Wi-Fi firmware 1.9.23, task engine 2.5.2) cooking at 35 °C for 15
+# minutes, from the issue #2 diagnostics: its timer started at NOW - 60. It sent no report
+# while it held its temperature, until the timer ran out.
+REAL_TURBO_IDLE = {
+    "timers": [None], "state": "idle", "recipe": {"state": 0}, "model": "BSV600",
+    "heaters": [{"id": 0, "state": None, "temp_sp": None, "cur_temp": 21.6, "temp_sp_max": 92}],
+    "firmware": {"commFirmware": "1.9.23", "teFirmware": "2.5.2"}, "ota": {"state": 0}, "errors": [],
+}
+REAL_TURBO_PREHEATING = {
+    **REAL_TURBO_IDLE, "state": "active",
+    "timers": [{"id": 0, "timestamp": int(NOW.timestamp()) - 130, "now": 900, "state": 0,
+                "down_from_n": 900, "usage": 6, "autostart": 0}],
+    "recipe": {"state": 1, "id": "manual_x", "uuid": "cook-3", "stg": 0, "stp": 0, "instr": 4},
+    "heaters": [{"id": 0, "state": 1, "temp_sp": 35, "cur_temp": 33.3, "temp_sp_max": 92}],
+    "wait": {"heater": 0}, "currentStage": 0, "currentStep": 0, "currentStepState": "active",
+    "currentInstruction": 4, "appliance": {"mode": 23}, "cookUUID": "cook-3",
+}
+# At temperature, waiting for the food: the timer hasn't started.
+REAL_TURBO_READY = {
+    **REAL_TURBO_PREHEATING, "state": "virtualButtonPress",
+    "recipe": {**REAL_TURBO_PREHEATING["recipe"], "state": 4, "instr": 5},
+    "heaters": [{"id": 0, "state": 2, "temp_sp": 35, "cur_temp": 35, "temp_sp_max": 92}],
+    "wait": {"user": 2}, "currentInstruction": 5,
+}
+REAL_TURBO_COOKING = {
+    **REAL_TURBO_READY, "state": "active",
+    "timers": [{"id": 0, "timestamp": int(NOW.timestamp()) - 60, "now": 900, "state": 1,
+                "down_from_n": 900, "usage": 6, "autostart": 0}],
+    "recipe": {**REAL_TURBO_PREHEATING["recipe"], "instr": 9}, "wait": {"timer": 0}, "currentInstruction": 9,
+}
+# The timer ran out: reset with nothing left, and the water still held at temperature.
+REAL_TURBO_DONE = {
+    **REAL_TURBO_READY,
+    "timers": [{"id": 0, "timestamp": int(NOW.timestamp()) + 840, "now": 0, "state": 0,
+                "down_from_n": 900, "usage": 6, "autostart": 0}],
+    "recipe": {**REAL_TURBO_PREHEATING["recipe"], "state": 4, "instr": 12},
+    "currentStepState": "done", "currentInstruction": 12, "appliance": {"mode": 5},
+}
+
+
+class TestRealTurbo:
+    def test_a_cook(self) -> None:
+        idle = parse_status(MODEL_BSV600, REAL_TURBO_IDLE, NOW)
+        assert (idle.state, idle.firmware, idle.current_temp_c) == (CookState.IDLE, "1.9.23", 21.6)
+
+        preheating = parse_status(MODEL_BSV600, REAL_TURBO_PREHEATING, NOW, previous=idle)
+        assert (preheating.state, preheating.target_temp_c) == (CookState.PREHEATING, 35)
+        assert (preheating.cook_time_s, preheating.time_remaining_s) == (900, None)
+        assert preheating.cook_id == "cook-3"
+
+        ready = parse_status(MODEL_BSV600, REAL_TURBO_READY, NOW, previous=preheating)
+        assert ready.state is CookState.READY
+
+        cooking = parse_status(MODEL_BSV600, REAL_TURBO_COOKING, NOW, previous=ready)
+        assert (cooking.state, cooking.time_remaining_s) == (CookState.COOKING, 840)
+        assert cooking.timer_end == NOW + timedelta(seconds=840)
+
+        done = parse_status(MODEL_BSV600, REAL_TURBO_DONE, NOW + timedelta(seconds=841), previous=cooking)
+        assert done.state is CookState.DONE
+        # It goes on holding the water at temperature until the cook is stopped.
+        assert (done.finished, done.active, done.time_remaining_s) == (False, True, None)
+
+
 class TestTaskEngine:
     def test_oven_status(self) -> None:
         status = parse_status(MODEL_BOV950, OVEN_SHADOW, NOW)

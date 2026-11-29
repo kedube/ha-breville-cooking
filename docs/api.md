@@ -16,11 +16,11 @@ Each part of the API is marked as one of:
 
 - **Verified**: tried on a real appliance in October 2026: a Joule (CSJ100:
   hardware J5, firmware 123, Wi-Fi firmware 52), or where it says so, a Joule
-  Oven (BOV950, firmware 1.10.21) baking.
+  Oven (BOV950, firmware 1.10.21) baking, or a Joule Turbo (BSV600, Wi-Fi
+  firmware 1.9.23, task engine 2.5.2), from its owner's diagnostics in
+  November 2026.
 - **From the app**: read from the app's code, and not yet checked against a
-  real appliance's messages. A Joule Turbo owner reported in November 2026 that
-  it works without any issues, but its parts keep this label until they're
-  checked that way.
+  real appliance's messages.
 
 Contents: [Overview](#overview) · [Brands](#brands) ·
 [Logging in](#logging-in) · [Appliance list](#appliance-list) ·
@@ -172,12 +172,12 @@ Unix time in milliseconds. A successful command returns an empty body, except
 
 | Action | Purpose | Joule (CSJ100) | Joule Turbo (BSV600), Joule Oven (BOV950) |
 |---|---|---|---|
-| [`load-manual-recipe`](#start-a-cook) | Start a cook | Verified | Verified on the oven; from the app for the Joule Turbo |
+| [`load-manual-recipe`](#start-a-cook) | Start a cook | Verified | Verified on both |
 | [`send-csj-message`](#change-a-joule-cook) | Change a running Joule cook | Accepted, but the Joule goes on heating to the old temperature (verified); not used | Not used |
-| [`update-cook`](#change-a-cook-on-newer-appliances) | Change a running cook, or arm its timer | Arms the timer (`autoStartTimer` 1) right after a cook starts, as the app does (verified). The boolean `true` gets HTTP 400 `"Invalid update type"` (verified) | From the app for the Joule Turbo; the app doesn't offer it for the oven, which ignored it |
-| [`finish-wait`](#food-in-food-out) | Food is in, or food is out | Verified | From the app for the Joule Turbo; the app doesn't use it for the oven, which ignored it |
+| [`update-cook`](#change-a-cook-on-newer-appliances) | Change a running cook, or arm its timer | Arms the timer (`autoStartTimer` 1) right after a cook starts, as the app does (verified). The boolean `true` gets HTTP 400 `"Invalid update type"` (verified) | A new temperature while preheating verified on the Joule Turbo; the app doesn't offer it for the oven, which ignored it |
+| [`finish-wait`](#food-in-food-out) | Food is in, or food is out | Verified | Food in verified on the Joule Turbo; the app doesn't use it for the oven, which ignored it |
 | [`send-step`](#go-on-to-the-next-step) | Go on to the next step of the running recipe | Not used | Verified on the oven, which the app continues this way; from the app for the Joule Turbo |
-| [`stop-recipe`](#stop-a-cook) | Stop the cook | Verified | Verified on the oven; from the app for the Joule Turbo |
+| [`stop-recipe`](#stop-a-cook) | Stop the cook | Verified | Verified on both |
 
 Several commands include the appliance's firmware, copied from its
 [reported state](#appliance-state):
@@ -185,7 +185,9 @@ Several commands include the appliance's firmware, copied from its
 - Joule: `{"commFirmware": espFirmwareVersion, "ctrlFirmware": firmwareVersion}`
 - Joule Turbo and Joule Oven: `{"commFirmware": firmware.comm_mcu,
   "ctrlFirmware": firmware.host_mcu}`, plus `teFirmware` when the appliance
-  reports one.
+  reports one. Both report `commFirmware` and `teFirmware` under those names,
+  and the oven `ctrlFirmware` too. A Joule Turbo reports no `ctrlFirmware`:
+  the integration sends it as `null`, which the cloud accepted (verified).
 
 ### Start a cook
 
@@ -288,6 +290,16 @@ preheat with `"seconds": 0`, then the cook. These phases cook at 57.5 °C for
 To hold the temperature, the second phase is
 `{"mode": "sousVide", "temperatureCelsius": 57.5, "skipTimer": true, "seconds": 0}`.
 Temperatures go from 20 to 92 °C.
+
+**Verified** on a Joule Turbo: a 15-minute cook at 35 °C and a hold at 60 °C
+started as sent. The cloud returned the steps with `enableNotification`,
+`notificationTitle` and `notificationBody` added to each phase, and the hold's
+timeline listed its timer as `down_from_n` 388803. Like a Joule, the Turbo waited for the
+food at temperature (`virtualButtonPress`) even with `"defaultAutostart":
+true`, until [`finish-wait`](#food-in-food-out) started its timer. Cooks
+started from the Breville+ app reported `autostart` 1 in their timer and
+started it at temperature by themselves. How the app arms it isn't known yet:
+its follow-up `update-cook` above is sent only to a Joule.
 
 #### Joule Oven steps
 
@@ -467,6 +479,10 @@ either.
 - On a Joule Oven baking with the timer running, a `cookSetPoint` and a
   `cookTime` update each returned 200, but the oven kept its setpoint and
   timer.
+- **Verified** on a Joule Turbo preheating to 48.9 °C: a `cookSetPoint` of
+  `32.22222222222222` (90 °F) returned 200. Within a second the Turbo reported
+  `temp_sp` 32.2, and it then reached 32.2 °C and started its timer there. A
+  `cookTime` update hasn't been tried.
 
 ### Food in, food out
 
@@ -498,6 +514,10 @@ if `cookUUID`, `currentStage` or `currentStep` is missing:
   `currentStage` and `currentStep`. When `recipe` is an object, its `stg` and
   `stp` come first, and its `phase` is sent as `phaseIndex`.
 - `wait` is always `{"user": 2}`.
+
+**Verified** on a Joule Turbo waiting for the food: this body returned 200, and
+the timer started within 3 seconds. Food out, at the end of a cook, hasn't been
+tried on a Turbo.
 
 The app only uses `finish-wait` for the Joule and Joule Turbo
 (`doesApplianceSupportFinishWaitCommand`). A Joule Oven waiting for the food
@@ -687,30 +707,48 @@ thermistor failure, 12 stuck motor, 14 firmware crash. Only 0 has been seen.
 ### Joule Turbo and Joule Oven
 
 Both use the same layout. A real Joule Oven (firmware 1.10.21) confirmed the
-parts marked **Oven**; the rest are from the app.
+parts marked **Oven**, and a real Joule Turbo the parts marked **Turbo**; the
+rest are from the app.
 
 | Field | Meaning |
 |---|---|
-| `state` | **Oven:** `idle`; `physicalButtonPress` (after a remote start, waiting for someone to press Start); `active`; `virtualButtonPress` (waiting for the app, see below); and briefly `stopped` after [`stop-recipe`](#stop-a-cook). Keeping warm after a cook, it stays `active`, with `appliance.mode` 19 (keep warm), a new 3600-second timer and `temp_sp` 70 (`temp_sp_f` 160, `temp_sp_m` 65). From the app: `offline`, `asleep`, `ready`, `busy`, `warming` (keeping warm) and `onboarding`. |
-| `heater` | **Oven:** `cur_temp` and `temp_sp` in °C, `temp_sp_f` in °F, `temp_sp_m` (see below), and `state`: 0 off, 1 preheating, 2 heating, 3 finished. A broil, which runs at a level, reports the three setpoints as 0, and doesn't preheat. The app also reads a `heaters` list. |
+| `state` | **Oven:** `idle`; `physicalButtonPress` (after a remote start, waiting for someone to press Start); `active`; `virtualButtonPress` (waiting for the app, see below); and briefly `stopped` after [`stop-recipe`](#stop-a-cook). Keeping warm after a cook, it stays `active`, with `appliance.mode` 19 (keep warm), a new 3600-second timer and `temp_sp` 70 (`temp_sp_f` 160, `temp_sp_m` 65). **Turbo:** `idle`, `active`, `virtualButtonPress` (at temperature waiting for the food, and once the timer has run out) and `offline`. From the app: `asleep`, `ready`, `busy`, `warming` (keeping warm) and `onboarding`. |
+| `heater` | **Oven:** `cur_temp` and `temp_sp` in °C, `temp_sp_f` in °F, `temp_sp_m` (see below), and `state`: 0 off, 1 preheating, 2 heating, 3 finished. A broil, which runs at a level, reports the three setpoints as 0, and doesn't preheat. |
+| `heaters` | **Turbo:** a list of one heater, `{id: 0, state, temp_sp, cur_temp, temp_sp_max: 92}`, in °C, with the same states as the oven's `heater`. Idle, `state` and `temp_sp` are null. |
 | `temperature` | Older Joule Turbo firmware: `current` and `setpoint`, in °C. |
-| `timers` | **Oven:** `[null, null]` while no timer runs, including during preheat. The app's cook timer is the one with `id` 1, or else the first one; the oven's has `id` 0. See [Timers](#timers). Older Joule Turbo firmware has a single `timer`. |
-| `appliance` | **Oven:** `mode` (a number from the [mode table](#joule-oven-steps)), `frozen` (1 for a frozen pizza), `rotate_state`, `preset` and `cook_segment`. A broil or slow cook reports its level as `preset`, 1 to 3 as sent, in six cooks. Other modes started remotely set it to 0; a bake started on the oven kept the last cook's, and a toast set 3. |
+| `timers` | **Oven:** `[null, null]` while no timer runs, including during preheat. The app's cook timer is the one with `id` 1, or else the first one; the oven's has `id` 0. **Turbo:** one timer, with `id` 0, from the start of a cook, or `[null]` without one. See [Timers](#timers). Older Joule Turbo firmware has a single `timer`. |
+| `appliance` | **Oven:** `mode` (a number from the [mode table](#joule-oven-steps)), `frozen` (1 for a frozen pizza), `rotate_state`, `preset` and `cook_segment`. A broil or slow cook reports its level as `preset`, 1 to 3 as sent, in six cooks. Other modes started remotely set it to 0; a bake started on the oven kept the last cook's, and a toast set 3. **Turbo:** `mode` 23 (sous vide) during a cook, and 5 once its timer has run out. |
 | `door` | **Oven:** a number, 1 when closed and 0 when open. The app also reads `door.state`. |
 | `motor` | **Oven:** the convection fan as a number: 0 off, 1 on, 2 super. The app also reads `motors[0].state`. |
 | `cfg` | **Oven:** settings, including `temp_unit` (1 on an oven set to °F) and `vol`. |
 | `errors[]` | Entries of `{code, ts}`. Codes are below. |
-| `firmware` | **Oven:** `commFirmware`, `ctrlFirmware` and `teFirmware`. The app also reads `comm_mcu` and `host_mcu`. |
+| `firmware` | **Oven:** `commFirmware`, `ctrlFirmware` and `teFirmware`. **Turbo:** `commFirmware` and `teFirmware`. The app also reads `comm_mcu` and `host_mcu`. |
 | `name`, `serialNumber` | **Oven:** the appliance's name, which contained its serial number, and its serial number. |
 | `cookUUID` | **Oven:** the running cook, for [`update-cook`](#change-a-cook-on-newer-appliances). |
 | `currentStep` | **Oven:** index of the running recipe step, 0 while preheating. Some firmware reports `recipe.stp` instead. |
-| `recipe`, `currentStage`, `currentInstruction`, `currentStepState` | **Oven:** during a cook, the recipe's ID and where the cook is in it. |
+| `recipe`, `currentStage`, `currentInstruction`, `currentStepState` | **Oven:** during a cook, the recipe's ID and where the cook is in it. **Turbo:** the same, but `recipe` is an object, `{state, id, uuid, stg, stp, instr}`: `state` 0 without a cook, 1 during one and 4 while it waits for someone; `stg`, `stp` and `instr` repeat `currentStage`, `currentStep` and `currentInstruction`. `currentStepState` is `done` once the timer has run out. |
+| `wait` | **Turbo:** what the cook waits for: `{"heater": 0}` while preheating, `{"timer": 0}` while the timer runs, and `{"user": 2}` while it waits for the food to go in or come out. |
 | `sys`, `ota` | **Oven:** CPU temperature and restart details, and the firmware update state. |
 | `onboardingState` | `notStarted` while the appliance is being set up. |
 
 While it waits for Start, the oven leaves `heater`, `motor` and `appliance` out
 of its state. It sent a full `stateReport` every 10 to 20 seconds while
 heating, and no `changeReport` or `applianceDataPoint` messages.
+
+A Joule Turbo also sent only full `stateReport`s: every 10 to 30 seconds while
+the water heated, and none at all while it held its temperature, for all 15
+minutes of a cook's timer. Nothing it sends counts down, so the time left has
+to be worked out from the timer (see [Timers](#timers)). It also sent
+`timelineReport`s listing the cook's events with their Unix times. Going by
+when they came, 1001 is the cook starting, 6004 a setpoint and timer being
+set, 6001 reaching temperature, 6002 the timer starting, 6003 the timer
+running out, and 1002 the cook ending.
+
+When its timer runs out, a Joule Turbo reports `virtualButtonPress` with
+`currentStepState` `done`, `appliance.mode` 5 and a reset timer with nothing
+left, and goes on holding the water at temperature (`heater` state 2) until
+the cook is stopped. After [`stop-recipe`](#stop-a-cook), it reported `idle`
+within a second.
 
 A cook started on the oven's own panel has a `cookUUID`, but no `recipe`,
 `currentStage`, `currentStep`, `currentInstruction` or `currentStepState`. Its
@@ -771,25 +809,28 @@ Error codes, from the app:
 **Joule (verified):** `cookTime` is the timer's length. `timeRemaining` is 0
 until the timer starts, then counts down.
 
-**Joule Turbo and Joule Oven (verified on the oven):** each timer has these
+**Joule Turbo and Joule Oven (verified on both):** each timer has these
 fields:
 
 | Field | Meaning |
 |---|---|
-| `id` | 0 on the oven. The app takes the timer with `id` 1, or else the first one. |
-| `state` | 0 reset, 1 running, 2 paused. The oven paused its timer while the door was open. |
-| `down_from_n` | The timer's length, in seconds. 388803 means there's no timer, and the appliance holds until stopped (from the app). |
+| `id` | 0 on both. The app takes the timer with `id` 1, or else the first one. |
+| `state` | 0 reset, 1 running, 2 paused. The oven paused its timer while the door was open. The Joule Turbo's timer is reset before it starts, with `now` its whole length, and again when it runs out, with `now` 0. |
+| `down_from_n` | The timer's length, in seconds. 388803 means there's no timer, and the appliance holds until stopped (verified on the Joule Turbo). |
 | `now` | Seconds left when the appliance sampled the timer. |
 | `timestamp` | When it sampled it, in Unix seconds. |
-| `usage` | On the oven, 6 for a cook's timer and 5 for keep warm's; otherwise unknown. |
+| `usage` | 6 for a cook's timer on both, and 5 for keep warm's on the oven; otherwise unknown. |
+| `autostart` | **Turbo:** 1 when the timer starts by itself at temperature, as in cooks started from the Breville+ app, else 0. A cook sent with `"defaultAutostart": true` had 0. |
 
 A running timer ends at `timestamp + now`. The app works out the time left from
 that, so a late message still gives the right time. A paused timer has `now`
-seconds left. The oven only sent new `timestamp` and `now` values when the
-timer started, paused or carried on. Its cook ended at exactly `timestamp +
-now`. Nothing in the messages counts down, so a client works the time left out
-itself between messages. One other project reads `timestamp` as the time the timer started, but
-the oven's timers show it's the time `now` was sampled.
+seconds left. Both appliances only sent new `timestamp` and `now` values when
+the timer started, paused, carried on or ran out. The oven's cook ended at
+exactly `timestamp + now`, and so did the Joule Turbo's: a 900-second timer
+that started at `timestamp` T reported `timestamp` T + 900 and `now` 0 when it
+ran out. Nothing in the messages counts down, so a client works the time left
+out itself between messages. One other project reads `timestamp` as the time
+the timer started, but these timers show it's the time `now` was sampled.
 
 ## Limits
 

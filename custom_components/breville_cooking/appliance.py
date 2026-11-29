@@ -505,9 +505,13 @@ TIMER_END_SLACK_S = 5
 
 
 def _timer_ran_out(timer: dict[str, Any] | None, now: datetime) -> bool:
-    if not timer or timer.get("state") != TimerState.RUNNING:
+    if not timer or _int(timer.get("down_from_n")) in (None, 0, SKIP_TIMER_VALUE):
         return False
-    if _int(timer.get("down_from_n")) in (None, SKIP_TIMER_VALUE):
+    if timer.get("state") == TimerState.RESET:
+        # A Joule Turbo resets its timer when it runs out, with nothing left
+        # (issue #2). Before it starts, a reset timer has all of it left.
+        return _int(timer.get("now")) == 0
+    if timer.get("state") != TimerState.RUNNING:
         return False
     remaining, _ = _running_remaining(timer, now)
     return remaining <= TIMER_END_SLACK_S
@@ -548,7 +552,11 @@ def _parse_task_engine(
     status = ApplianceStatus(
         online=raw_state != "offline",
         current_temp_c=_num(heater.get("cur_temp", legacy.get("current"))),
-        firmware=_text(firmware.get("host_mcu") or firmware.get("ctrlFirmware")),
+        # A Joule Turbo reports only its Wi-Fi module's and task engine's
+        # firmware (issue #2).
+        firmware=_text(
+            firmware.get("host_mcu") or firmware.get("ctrlFirmware") or firmware.get("commFirmware")
+        ),
         cook_id=s.get("cookUUID"),
         mode=TASK_ENGINE_MODES.get(_key(appliance.get("mode"))),
     )
