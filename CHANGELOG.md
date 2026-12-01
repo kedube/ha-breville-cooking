@@ -6,6 +6,8 @@ in `custom_components/breville_cooking/manifest.json`. Add entries under
 version's, and publishes it as the release notes' Highlights.
 
 ## Unreleased
+
+## 0.17 — 2026-12-01
 - **A Joule cook without a timer shows "Until stopped".** Time remaining was 0,
   and the sidebar panel showed the cook paused at 0:00. Time remaining is now
   unknown while such a cook holds its temperature.
