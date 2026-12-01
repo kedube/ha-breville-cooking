@@ -94,6 +94,49 @@ class TestCsj:
         assert status.state is CookState.ERROR
         assert status.error == "low_water_level"
 
+    @pytest.mark.parametrize(("step", "cooking"), [(0, False), (1, True), (3, True), (4, True), (5, True)])
+    def test_an_error_during_a_cook_leaves_it_open(self, step: int, cooking: bool) -> None:
+        """Open, so it can be stopped and nothing starts over it, but not under way."""
+        data = csj_point(1, "ACTIVE", step, 100, errorState=1, eventReason=3)["data"]
+        status = parse_status(MODEL_CSJ100, data)
+        assert status.state is CookState.ERROR
+        assert (status.cooking, status.active, status.error_during_cook) == (cooking, False, cooking)
+
+    def test_a_cook_without_a_timer_has_no_time_left(self) -> None:
+        """Held until stopped: Time remaining is unknown, not 0 (which the panel showed as paused)."""
+        for cook_time in (0, None):
+            data = csj_point(1, "ACTIVE", 3, 0, cookTime=cook_time)["data"]
+            status = parse_status(MODEL_CSJ100, data, NOW)
+            assert status.state is CookState.COOKING
+            assert (status.cook_time_s, status.time_remaining_s, status.ends_at) == (None, None, None)
+
+    def test_cook_end_holds_through_report_jitter(self) -> None:
+        """An end near the half minute doesn't flip between two minutes from report to report."""
+        end = datetime(2026, 10, 23, 22, 0, 29, 800000, tzinfo=UTC)
+        status = None
+        shown = []
+        for delay in (0.0, 0.5, 1.0, 1.5, 0.2):
+            now = end - timedelta(seconds=600) + timedelta(seconds=delay)
+            status = parse_status(MODEL_CSJ100, csj_point(1, "ACTIVE", 3, 600)["data"], now, previous=status)
+            shown.append(status.ends_at)
+        assert shown == [datetime(2026, 10, 23, 22, 0, tzinfo=UTC)] * 5
+        # A change of a minute or more shows.
+        later = parse_status(MODEL_CSJ100, csj_point(1, "ACTIVE", 3, 700)["data"], now, previous=status)
+        assert later.ends_at == datetime(2026, 10, 23, 22, 2, tzinfo=UTC)
+        # Another cook's is rounded afresh: 22:00:30.0 is 22:01, not the 22:00 shown.
+        other = parse_status(
+            MODEL_CSJ100, csj_point(1, "ACTIVE", 3, 600, cookId="other")["data"], now, previous=status
+        )
+        assert other.ends_at == datetime(2026, 10, 23, 22, 1, tzinfo=UTC)
+
+    def test_forgotten_appliance_starts_afresh(self) -> None:
+        tracker = StateTracker()
+        feed(tracker, MODEL_CSJ100, [csj_point(1_700_000, "ACTIVE", 3, 100)])
+        tracker.forget(SERIAL)
+        assert tracker.state(SERIAL) == {}
+        # An older uptime is no longer taken for a late delivery.
+        assert tracker.apply(parse_message(csj_point(1_690_000, "ACTIVE", 3, 110)), MODEL_CSJ100)
+
     def test_out_of_order_messages_from_capture(self) -> None:
         """The 21:32:23 Wi-Fi blip: v788 OFFLINE arrived before stale v787."""
         state = feed(StateTracker(), MODEL_CSJ100, [
@@ -516,6 +559,14 @@ class TestTaskEngine:
         status = parse_status(MODEL_BOV950, shadow)
         assert status.state is CookState.ERROR and status.error == "door_open"
 
+    @pytest.mark.parametrize(("state", "cooking"), [("active", True), ("virtualButtonPress", True), ("idle", False)])
+    def test_an_error_during_a_cook_leaves_it_open(self, state: str, cooking: bool) -> None:
+        shadow = {"state": state, "cookUUID": "c-1", "errors": [{"code": 31102, "ts": 5}],
+                  "heaters": [{"state": 2, "temp_sp": 56, "cur_temp": 56}]}
+        status = parse_status(MODEL_BSV600, shadow)
+        assert (status.state, status.error) == (CookState.ERROR, "low_water_level")
+        assert (status.cooking, status.active, status.error_during_cook) == (cooking, False, cooking)
+
     def test_legacy_bsv600_fields(self) -> None:
         shadow = {"state": "active", "temperature": {"current": 54.2, "setpoint": 57},
                   "heater": {"state": 2}, "timer": {"state": 1, "down_from_n": 3600, "now": 10}}
@@ -842,6 +893,16 @@ class TestAutoStart:
         auto = AutoStart(requested_at=0)
         auto.step(self.status(1), now=1)
         assert auto.step(self.status(1, state="OFFLINE"), now=30) is AutoStartAction.WAIT
+        assert auto.step(self.status(2), now=40) is AutoStartAction.PRESS
+
+    def test_an_error_while_preheating(self) -> None:
+        """Low water, say: the cook carries on once it's topped up, and so does this."""
+        auto = AutoStart(requested_at=0)
+        auto.step(self.status(1), now=1)
+        error = parse_status(
+            MODEL_CSJ100, csj_point(1, "ACTIVE", 1, 0, cookId="c1", errorState=1, eventReason=3)["data"], NOW
+        )
+        assert auto.step(error, now=20) is AutoStartAction.WAIT
         assert auto.step(self.status(2), now=40) is AutoStartAction.PRESS
 
     def test_a_cook_that_never_started(self) -> None:

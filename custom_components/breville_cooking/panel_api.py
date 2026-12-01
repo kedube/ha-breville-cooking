@@ -43,6 +43,7 @@ from .presets import (
     clean_name,
     read_custom,
     settings_preset,
+    shown_settings,
     write_custom,
 )
 
@@ -458,7 +459,9 @@ async def ws_save_preset(
             )
             return
         kind = appliance_kind
-        settings = settings_preset(appliance.model, appliance.settings)
+        # What the panel shows: a cook under way's own settings.
+        shown = shown_settings(appliance.model, appliance.settings, appliance.status)
+        settings = settings_preset(appliance.model, shown)
     if kind is None or settings is None:
         connection.send_error(msg["id"], ERR_INVALID_PRESET, "Choose the appliance to save from.")
         return

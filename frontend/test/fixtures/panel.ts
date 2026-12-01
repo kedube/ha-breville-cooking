@@ -8,6 +8,7 @@ import type { OvenModeSpec, PanelAppliance, Preset } from "../../src/types";
 import joule_cooking from "../../../tests/fixtures/panel/joule-cooking.json";
 import joule_cooking_us from "../../../tests/fixtures/panel/joule-cooking-us.json";
 import joule_done from "../../../tests/fixtures/panel/joule-done.json";
+import joule_holding from "../../../tests/fixtures/panel/joule-holding.json";
 import joule_idle from "../../../tests/fixtures/panel/joule-idle.json";
 import joule_low_water from "../../../tests/fixtures/panel/joule-low-water.json";
 import joule_preheating from "../../../tests/fixtures/panel/joule-preheating.json";
@@ -46,6 +47,7 @@ export const FIXTURES: Record<string, Fixture> = {
   "joule-cooking": joule_cooking as unknown as Fixture,
   "joule-cooking-us": joule_cooking_us as unknown as Fixture,
   "joule-done": joule_done as unknown as Fixture,
+  "joule-holding": joule_holding as unknown as Fixture,
   "joule-idle": joule_idle as unknown as Fixture,
   "joule-low-water": joule_low_water as unknown as Fixture,
   "joule-preheating": joule_preheating as unknown as Fixture,

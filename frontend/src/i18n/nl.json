@@ -6,6 +6,7 @@
   "overview.loading": "Apparaten laden…",
   "overview.error_title": "Kan de apparaten niet laden",
   "overview.retry": "Opnieuw proberen",
+  "overview.updates_stopped": "Live-updates zijn gestopt.",
   "overview.empty_title": "Nog geen apparaten",
   "overview.empty_text": "Apparaten verschijnen hier zodra de integratie Breville+ Cooking ze heeft toegevoegd. Voeg een account toe, of zet het zijbalkpaneel aan in de opties van de integratie.",
   "overview.empty_text_user": "Apparaten verschijnen hier zodra een beheerder ze aan de integratie Breville+ Cooking heeft toegevoegd.",

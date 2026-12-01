@@ -23,6 +23,7 @@ from .appliance import (
     MODEL_BOV950,
     MODELS,
     OVEN_MODES,
+    ApplianceStatus,
     CookSettings,
     Kind,
     OvenModeType,
@@ -229,6 +230,38 @@ def applied_settings(
         temperature_c=min(high, max(low, float(preset.settings["temperature_c"]))),
         duration_s=seconds,
     )
+
+
+def shown_settings(model: str, settings: CookSettings, status: ApplianceStatus) -> CookSettings:
+    """The cook settings the appliance's entities show.
+
+    While a cook is under way they show that cook, which may have been changed
+    since it started, or started elsewhere, as far as the appliance reports it.
+    Otherwise they show the next cook's settings.
+    """
+    if not status.active:
+        return settings
+    shown = replace(settings)
+    if MODELS[model].kind is Kind.SOUS_VIDE:
+        if status.target_temp_c is not None:
+            shown.temperature_c = status.target_temp_c
+        shown.duration_s = status.cook_time_s  # None: held until stopped
+        return shown
+    mode = OVEN_MODES.get(status.cook_mode or status.mode or "")
+    if mode is None:  # started on the oven in a mode that can't be sent
+        return settings
+    if mode.option != settings.mode:
+        shown = oven_mode_defaults(mode)
+        shown.auto_start_timer, shown.keep_warm = settings.auto_start_timer, settings.keep_warm
+    if mode.type is OvenModeType.TEMP and status.target_temp_c is not None:
+        shown.temperature_c = status.target_temp_c
+    if status.cook_time_s:  # not reported while preheating
+        shown.duration_s = status.cook_time_s
+    if status.level:
+        shown.level = status.level
+    if status.convection in mode.convection_allowed:
+        shown.convection = status.convection
+    return shown
 
 
 def settings_preset(model: str, settings: CookSettings) -> dict[str, Any]:

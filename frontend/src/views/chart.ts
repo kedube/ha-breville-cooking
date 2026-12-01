@@ -16,6 +16,7 @@ import {
   fromCelsius,
   isCelsius,
   temperatureUnit,
+  zoneOffsetMs,
 } from "../kinds/common";
 import type { HomeAssistant } from "../hass";
 import type { Translate } from "../i18n";
@@ -217,7 +218,9 @@ export class TempChart extends LitElement {
     // About one time label per 90 px.
     const labels = Math.max(2, Math.floor((WIDTH - PAD.left - PAD.right) / 90));
     const stepMin = TIME_STEPS_MIN.find((step) => minutes / step <= labels) ?? 1440;
-    const first = Math.ceil(from / (stepMin * 60_000)) * stepMin * 60_000;
+    // Labels on round times of the user's clock (7:00, 7:30), not of UTC's.
+    const offset = zoneOffsetMs(hass, from);
+    const first = Math.ceil((from + offset) / (stepMin * 60_000)) * stepMin * 60_000 - offset;
     const times: number[] = [];
     for (let at = first; at <= to; at += stepMin * 60_000) times.push(at);
     return html`<svg class="chart" viewBox="0 0 ${WIDTH} ${HEIGHT}" width=${WIDTH} height=${HEIGHT} aria-hidden="true">

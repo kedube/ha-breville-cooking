@@ -31,6 +31,7 @@ import {
   selectControl,
   spokenDuration,
   switchToggle,
+  temperatureOf,
   temperatureUnit,
   timeLeft,
 } from "./common";
@@ -118,7 +119,7 @@ function sensorTarget(ctx: ApplianceContext): number | null {
 function ovenDisplay(ctx: ApplianceContext, phase: Phase): OvenDisplay | null {
   const t = ctx.t;
   const mode = modeName(ctx);
-  const current = numberOf(ctx, "current_temperature", "sensor");
+  const current = temperatureOf(ctx, "current_temperature", "sensor");
   const set = setting(ctx, modeOf(ctx));
   switch (phase) {
     case "offline":
@@ -249,7 +250,7 @@ export const oven: KindModel = {
       return rows;
     }
     rows.push({ label: t("info.mode"), value: summary });
-    const current = numberOf(ctx, "current_temperature", "sensor");
+    const current = temperatureOf(ctx, "current_temperature", "sensor");
     if (phase === "preheating" || phase === "ready" || phase === "press_start") {
       if (current !== null) rows.push({ label: t("info.oven"), value: formatDegrees(ctx.hass, current) });
       rows.push({ label: t("info.rack"), value: rack });
@@ -277,7 +278,7 @@ export const oven: KindModel = {
     const unit = temperatureUnit(ctx.hass);
     const active = cookActive(ctx);
     const open = cookOpen(ctx);
-    const current = numberOf(ctx, "current_temperature", "sensor");
+    const current = temperatureOf(ctx, "current_temperature", "sensor");
     const sensor = sensorTarget(ctx);
     const left = timeLeft(ctx);
     const seconds = minutesOf(ctx, "cook_time");
@@ -310,7 +311,12 @@ export const oven: KindModel = {
     const locked = active ? t("reason.oven_running") : null;
     const reasons = [locked];
     const modes = selectControl(ctx, "oven_mode", t("control.mode"), "mode", { tiles: true, reasons });
-    const temperature = mode.type === "temp" ? numberSetpoint(ctx, "target_temperature", t("control.temperature"), { reasons }) : null;
+    // The mode's own steps (5°, or 1° for proof and dehydrate) in either unit: the stepper keeps to
+    // them from zero, while the entity's step in °F is whole degrees from the lowest temperature.
+    const temperature =
+      mode.type === "temp"
+        ? numberSetpoint(ctx, "target_temperature", t("control.temperature"), { reasons, step: mode.temperature_c?.step })
+        : null;
     const level =
       mode.type === "broil" || mode.type === "slow_cook" ? selectControl(ctx, "level", t(`control.level_${mode.type}`), "level", { reasons }) : null;
     const limits = durationControl(ctx, "cook_time", t("control.cook_time"), COOK_TIMES, { reasons });
@@ -347,7 +353,7 @@ export const oven: KindModel = {
       const summary = join([modeName(ctx), setting(ctx, mode)], ", ");
       if (summary) parts.push(t("describe.mode", { mode: summary }));
     }
-    const current = numberOf(ctx, "current_temperature", "sensor");
+    const current = temperatureOf(ctx, "current_temperature", "sensor");
     if (current !== null) parts.push(t("describe.oven_temperature", { temp: formatTemperature(ctx.hass, current, temperatureUnit(ctx.hass)) }));
     const left = timeLeft(ctx);
     if (left && (phase === "cooking" || phase === "door_open")) {

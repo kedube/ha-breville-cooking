@@ -244,6 +244,23 @@ class BrevilleCookingPanel extends LitElement {
         <p>${t("overview.loading")}</p>
       </div>`;
     }
+    return html`${this.renderStale(t)}${this.renderView(t, shown)}`;
+  }
+
+  /**
+   * After the appliances have loaded, a failed subscription leaves them as they were: it says so,
+   * above them, with a way to try again, rather than show old values as live.
+   */
+  private renderStale(t: Translate) {
+    if (!this.error) return nothing;
+    return html`<div class="stale" role="alert">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d=${ALERT_ICON}></path></svg>
+      <p><strong>${t("overview.updates_stopped")}</strong> ${this.error}</p>
+      <button type="button" class="bc-button" @click=${() => this.retry()}>${t("overview.retry")}</button>
+    </div>`;
+  }
+
+  private renderView(t: Translate, shown: ReturnType<BrevilleCookingPanel["shown"]>) {
     const shared = this.sharedData();
     if (shown.route.view === "overview") {
       return html`<bc-overview
@@ -378,6 +395,31 @@ class BrevilleCookingPanel extends LitElement {
       }
       :host([narrow]) .content {
         padding: 12px calc(12px + var(--bc-inset-right)) calc(12px + var(--bc-inset-bottom)) calc(12px + var(--bc-inset-left));
+      }
+      .stale {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px 12px;
+        max-width: 1240px;
+        margin: 0 auto 16px;
+        padding: 10px 14px;
+        box-sizing: border-box;
+        border: var(--bc-border-width, 1px) solid var(--bc-error);
+        border-radius: var(--bc-radius);
+        color: var(--bc-error-text);
+      }
+      .stale svg {
+        width: 22px;
+        height: 22px;
+        flex: none;
+        fill: currentColor;
+      }
+      .stale p {
+        flex: 1;
+        min-width: 200px;
+        margin: 0;
+        line-height: 1.4;
       }
       .state {
         display: flex;

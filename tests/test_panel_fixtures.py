@@ -76,6 +76,8 @@ SCENARIOS: dict[str, tuple] = {
     "joule-ready": ("metric", JOULE, [lambda: csj("ACTIVE", 2, bathTemp=56.0, cookTime=5400)]),
     "joule-cooking": ("metric", JOULE, [lambda: csj("ACTIVE", 3, bathTemp=55.8, cookTime=5400, timeRemaining=4320)]),
     "joule-done": ("metric", JOULE, [lambda: csj("ACTIVE", 4, bathTemp=56.1, cookTime=5400)]),
+    # A cook without a timer, held at temperature until it's stopped.
+    "joule-holding": ("metric", JOULE, [lambda: csj("ACTIVE", 3, bathTemp=56.0, cookTime=0, timeRemaining=0)]),
     "joule-low-water": ("metric", JOULE, [lambda: csj("ACTIVE", 5, errorState=1, eventReason=3, bathTemp=50.2)]),
     "joule-cooking-us": ("us_customary", JOULE, [
         lambda: csj("ACTIVE", 3, bathTemp=55.8, cookTime=5400, timeRemaining=4320),

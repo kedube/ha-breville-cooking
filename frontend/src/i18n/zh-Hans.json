@@ -6,6 +6,7 @@
   "overview.loading": "正在加载设备…",
   "overview.error_title": "无法加载设备",
   "overview.retry": "重试",
+  "overview.updates_stopped": "实时更新已停止。",
   "overview.empty_title": "暂无设备",
   "overview.empty_text": "Breville+ Cooking 集成添加设备后，设备会显示在这里。请添加账户，或在集成选项中开启侧边栏面板。",
   "overview.empty_text_user": "管理员将设备添加到 Breville+ Cooking 集成后，设备会显示在这里。",

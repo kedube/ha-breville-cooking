@@ -189,10 +189,10 @@ Every appliance has:
 |---|---|---|
 | Status | Sensor | What the appliance is doing: Idle, Preheating, Ready for food, Cooking, Done, Keeping warm, Press the button on the appliance, Error, Updating or Offline. |
 | Temperature | Sensor | The water or oven temperature. Unknown while the oven is idle, since it stops updating it. |
-| Time remaining | Sensor | Time left on the timer. |
+| Time remaining | Sensor | Time left on the timer. Unknown for a cook without a timer, which holds its temperature until stopped. |
 | Cook end | Sensor | When the timer will finish. |
 | Cooking | Binary sensor | On from the start of a cook to its end, including preheating and waiting for the food. |
-| Problem | Binary sensor | On while the appliance reports an error. |
+| Problem | Binary sensor | On while the appliance reports an error. An error during a cook leaves the cook open, and **Cook** on, until you stop it. |
 | Error | Sensor (diagnostic) | The error, such as Low water level or Tipped over. |
 | Preheat | Sensor | How far preheating has got, in percent, from the temperature, as the Breville+ app works it out. An oven also ends preheating after 5 minutes, so once Home Assistant has seen it start, its Preheat counts that time too. It never goes back during a preheat. Unknown when the appliance isn't preheating. |
 | Target temperature | Number | The temperature for the next cook, or of the running one. |
@@ -300,7 +300,8 @@ they come from that mode's defaults instead, apart from `auto_start_timer` and
 limits is refused with an error that gives the limits, and so is a temperature
 for a mode that cooks at a level (broil and slow cook). The oven takes whole
 degrees, so its temperature is rounded first. As in the app, there's one cook
-at a time: while a cook is running, the action is refused until you stop it.
+at a time: while a cook is running, or one just started hasn't shown up yet,
+the action is refused until you stop it.
 
 ```yaml
 action: breville_cooking.start_cook

@@ -52,6 +52,8 @@ class MockCloud:
         self.valid_token = make_jwt()
         self.reject_next = False
         self.login_error: dict | None = None
+        # Statuses the next websocket handshakes are refused with, in turn.
+        self.ws_refusals: list[int] = []
         # How many pings to answer with a pong before going quiet.
         self.pongs = 0
         app = web.Application()
@@ -108,6 +110,9 @@ class MockCloud:
 
     async def websocket(self, request: web.Request) -> web.WebSocketResponse:
         self.ws_headers = dict(request.headers)
+        if self.ws_refusals:
+            status = self.ws_refusals.pop(0)
+            raise web.HTTPUnauthorized() if status == 401 else web.HTTPForbidden()
         if not self.authorized(request):
             raise web.HTTPUnauthorized()
         ws = web.WebSocketResponse()
@@ -230,15 +235,35 @@ class ClientTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(grants[-1], "refresh_token")
         self.assertEqual(self.client.tokens.refresh_token, "r1")  # kept when not rotated
 
-    async def test_401_after_refreshing_needs_a_new_login(self) -> None:
-        """Rejected with a fresh token too: an auth error, so the integration asks to log in."""
+    async def test_401_after_refreshing(self) -> None:
+        """Rejected with a fresh token too: the login, or only the request, which the
+        account's own appliance list tells apart."""
         await self.client.login("me@example.com", "pw")
         self.cloud.authorized = lambda request: False
-        with self.assertRaises(api.BrevilleAuthError) as err:
+        with self.assertRaises(api.BrevilleUnauthorized) as err:
             await self.client.finish_wait(SERIAL, "CSJ100")
         self.assertNotIn(SERIAL, str(err.exception))
         grants = [r[3]["grant_type"] for r in self.cloud.requests if r[1] == "/oauth/token"]
         self.assertEqual(grants, ["http://auth0.com/oauth/grant-type/password-realm", "refresh_token"])
+        # The account's list refused as well: that's the login.
+        with self.assertRaises(api.BrevilleAuthError):
+            await self.client.get_appliances()
+        self.assertTrue(await self.client.login_rejected())
+
+    async def test_401_for_one_request_keeps_the_login(self) -> None:
+        """A command refused while the account's list is fine: not the login."""
+        await self.client.login("me@example.com", "pw")
+        valid = self.cloud.authorized
+        self.cloud.authorized = lambda request: valid(request) and "finish-wait" not in request.path
+        with self.assertRaises(api.BrevilleUnauthorized):
+            await self.client.finish_wait(SERIAL, "CSJ100")
+        self.assertFalse(await self.client.login_rejected())
+
+    async def test_login_check_when_the_cloud_cant_be_asked(self) -> None:
+        """A cloud that's down says nothing about the login."""
+        await self.client.login("me@example.com", "pw")
+        with mock.patch.object(self.client, "get_appliances", side_effect=aiohttp.ClientError("down")):
+            self.assertFalse(await self.client.login_rejected())
 
     async def test_requests_rejected_together_refresh_once(self) -> None:
         await self.client.login("me@example.com", "pw")
@@ -379,6 +404,27 @@ class ClientTest(unittest.IsolatedAsyncioTestCase):
         )
         self.assertIn({"action": "ping"}, self.cloud.ws_messages)
         self.assertEqual(self.cloud.ws_headers["sf-id-token"], self.cloud.valid_token)
+
+    async def test_websocket_refused_once_tries_a_fresh_login(self) -> None:
+        """401 or 403: once more with a refreshed token, which the cloud takes."""
+        await self.client.login("me@example.com", "pw")
+        for status in (401, 403):
+            self.cloud.ws_refusals = [status]
+            sock = self.client.websocket()
+            await sock.connect()
+            self.assertTrue(sock.connected)
+            await sock.close()
+        grants = [r[3]["grant_type"] for r in self.cloud.requests if r[1] == "/oauth/token"]
+        self.assertEqual(grants.count("refresh_token"), 2)
+
+    async def test_websocket_refused_with_a_fresh_login(self) -> None:
+        """Refused twice: not taken for an expired login, which only the REST API can say."""
+        await self.client.login("me@example.com", "pw")
+        self.cloud.ws_refusals = [403, 403]
+        with self.assertRaises(api.BrevilleWebsocketRejected) as err:
+            await self.client.websocket().connect()
+        self.assertNotIsInstance(err.exception, api.BrevilleAuthError)
+        self.assertFalse(await self.client.login_rejected())
 
     async def _messages_until_closed(self, timeout: float) -> list:
         """Messages received until the client closes the socket, or None at the timeout."""
@@ -551,6 +597,13 @@ class ProgramTest(unittest.TestCase):
             "POST", f"https://iot-api.breville.com/appliance/v1/appliances/{SERIAL}/stop-recipe", 500, {}
         )
         self.assertEqual(str(err), "POST stop-recipe -> HTTP 500: {}")
+
+    def test_message_version_that_is_not_a_number(self) -> None:
+        for version in (float("inf"), float("nan"), "v2", [1]):
+            update = api.parse_message(
+                {"serialNumber": SERIAL, "messageType": "stateReport", "version": version, "data": {"reported": {}}}
+            )
+            self.assertIsNone(update.version)
 
     def test_state_from_message_ignores_other_types(self) -> None:
         self.assertIsNone(api.state_from_message({"messageType": "syncCookHistoryReport", "data": {}}))

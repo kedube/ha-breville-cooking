@@ -349,16 +349,19 @@ class ApplianceStatus:
     sensor_target_c: float | None = None
     # A running broil or slow cook's level, as the oven reports it.
     level: int | None = None
+    # The error was reported during a cook, which stays open on the appliance
+    # until it's stopped: the state is ERROR, but a new cook would replace it.
+    error_during_cook: bool = False
 
     @property
     def cooking(self) -> bool:
-        """A cook is open on the appliance, including one that has finished."""
-        return self.state in RUNNING_STATES
+        """A cook is open on the appliance, including one that has finished or hit an error."""
+        return self.state in RUNNING_STATES or self.error_during_cook
 
     @property
     def active(self) -> bool:
-        """A cook is under way: open, and not finished with the heater off."""
-        return self.cooking and not self.finished
+        """A cook is under way: open, not finished with the heater off, and not stopped by an error."""
+        return self.state in RUNNING_STATES and not self.finished
 
 
 # Reported state comes from the cloud and from firmware nobody has seen yet, so
@@ -421,13 +424,28 @@ def oven_preheat_target(sensor_target_c: float) -> float:
     return 0.9 * sensor_target_c if sensor_target_c <= 150 else sensor_target_c - 15
 
 
-def _ends_at(now: datetime, remaining: int | None, end: datetime | None = None) -> datetime | None:
+# A Joule reports only the seconds left, so the end it gives moves by a second
+# or two from report to report. Rounded to the minute, an end near the half
+# minute would flip between two minutes: the one shown holds while the end
+# stays within this many seconds of it.
+ENDS_AT_HOLD_S = 45
+
+
+def _ends_at(
+    now: datetime,
+    remaining: int | None,
+    end: datetime | None = None,
+    shown: datetime | None = None,
+) -> datetime | None:
     """When the cook ends, to the minute: at `end` when the appliance's timer
-    says, else `remaining` seconds from now."""
+    says, else `remaining` seconds from now. `shown`, the end shown for the same
+    cook before, holds while the end is still close to it."""
     if not remaining:
         return None
     try:
         end = end or now + timedelta(seconds=remaining)
+        if shown is not None and abs((end - shown).total_seconds()) < ENDS_AT_HOLD_S:
+            return shown
         # Round to the minute so the timestamp doesn't change with every update.
         return (end + timedelta(seconds=30)).replace(second=0, microsecond=0)
     except OverflowError:  # past the year 9999: not a real timer
@@ -443,11 +461,25 @@ def parse_status(
     """The appliance's status from its state; `previous` is the status of the report before."""
     now = now or datetime.now(UTC)
     if model == MODEL_CSJ100:
-        return _parse_csj(state, now)
+        return _parse_csj(state, now, previous)
     return _parse_task_engine(model, state, now, previous)
 
 
-def _parse_csj(s: dict[str, Any], now: datetime) -> ApplianceStatus:
+# Joule program steps of an open cook, including one that has hit an error.
+CSJ_COOK_STEPS = frozenset(
+    {
+        CsjProgramStep.PRE_HEAT,
+        CsjProgramStep.WAIT_FOR_FOOD,
+        CsjProgramStep.COOK,
+        CsjProgramStep.WAIT_FOR_REMOVE_FOOD,
+        CsjProgramStep.ERROR,
+    }
+)
+
+
+def _parse_csj(
+    s: dict[str, Any], now: datetime, previous: ApplianceStatus | None = None
+) -> ApplianceStatus:
     raw_state = str(s.get("state") or "OFFLINE").upper()
     step = _key(s.get("programStep"))
     status = ApplianceStatus(
@@ -470,9 +502,16 @@ def _parse_csj(s: dict[str, Any], now: datetime) -> ApplianceStatus:
     if status.state is not CookState.IDLE or raw_state == "ACTIVE":
         status.target_temp_c = _num(s.get("setPoint"))
         status.cook_time_s = _int(s.get("cookTime")) or None
-    if status.state is CookState.COOKING:
+    if status.state is CookState.COOKING and status.cook_time_s:
+        # A cook without a timer holds the temperature until it's stopped: it
+        # has no time left to show, rather than none.
         status.time_remaining_s = _int(s.get("timeRemaining")) or 0
-        status.ends_at = _ends_at(now, status.time_remaining_s)
+        shown = (
+            previous.ends_at
+            if previous is not None and previous.cook_id == status.cook_id
+            else None
+        )
+        status.ends_at = _ends_at(now, status.time_remaining_s, shown=shown)
     if status.state is CookState.PREHEATING:
         status.preheat_pct = preheat_progress(status.current_temp_c, status.target_temp_c)
     if s.get("errorState"):
@@ -480,6 +519,8 @@ def _parse_csj(s: dict[str, Any], now: datetime) -> ApplianceStatus:
         status.error = CSJ_EVENT_REASONS.get(reason, "other")
         status.error_code = reason
         status.state = CookState.ERROR
+    if status.state is CookState.ERROR:
+        status.error_during_cook = step in CSJ_COOK_STEPS
     return status
 
 
@@ -621,6 +662,9 @@ def _parse_task_engine(
     else:
         status.state = CookState.IDLE
     if errors:
+        # An error during a cook leaves it open: the Cook switch stays on, so
+        # it can be stopped, and a new cook isn't started over it.
+        status.error_during_cook = status.cooking
         status.state = CookState.ERROR
         status.finished = False
     if status.state is CookState.IDLE and MODELS[model].kind is Kind.OVEN:
@@ -787,6 +831,11 @@ class StateTracker:
     def state(self, serial: str) -> dict[str, Any]:
         return self._states.get(serial, {})
 
+    def forget(self, serial: str) -> None:
+        """Drop an appliance's state, so it starts afresh if it comes back."""
+        self._states.pop(serial, None)
+        self._meta.pop(serial, None)
+
     def apply(self, update: StateUpdate, model: str, now: float | None = None) -> bool:
         """Apply an update received at `now` (monotonic seconds); whether it was fresh."""
         now = time.monotonic() if now is None else now
@@ -866,7 +915,7 @@ def oven_mode_defaults(mode: OvenMode) -> CookSettings:
 
 def temp_limits(model: str, settings: CookSettings | None = None) -> tuple[float, float]:
     if model == MODEL_BOV950:
-        mode = OVEN_MODES.get(settings.mode if settings else None) if settings else None
+        mode = OVEN_MODES.get(settings.mode or "") if settings else None
         if mode and mode.temp:
             return float(mode.temp[1]), float(mode.temp[2])
     info = MODELS[model]
@@ -1147,7 +1196,9 @@ class AutoStart:
             return AutoStartAction.DROP  # stopped, or another cook
         if status.state is CookState.READY:
             return AutoStartAction.PRESS
-        if status.state in (CookState.PREHEATING, CookState.WAITING_FOR_BUTTON):
+        if status.state in (CookState.PREHEATING, CookState.WAITING_FOR_BUTTON, CookState.ERROR):
+            # An error during the cook, such as low water, can clear, and the
+            # cook carry on.
             return AutoStartAction.WAIT
         return AutoStartAction.DROP  # the timer is running, or the cook is over
 

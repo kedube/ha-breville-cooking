@@ -6,6 +6,7 @@
   "overview.loading": "Caricamento degli elettrodomestici…",
   "overview.error_title": "Impossibile caricare gli elettrodomestici",
   "overview.retry": "Riprova",
+  "overview.updates_stopped": "Gli aggiornamenti in tempo reale si sono interrotti.",
   "overview.empty_title": "Ancora nessun elettrodomestico",
   "overview.empty_text": "Gli elettrodomestici compaiono qui quando l'integrazione Breville+ Cooking li aggiunge. Aggiungi un account o attiva il pannello della barra laterale nelle sue opzioni.",
   "overview.empty_text_user": "Gli elettrodomestici compaiono qui quando un amministratore li aggiunge all'integrazione Breville+ Cooking.",

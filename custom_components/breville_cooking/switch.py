@@ -65,9 +65,10 @@ class CookSwitch(BrevilleSwitch):
         return self.appliance.status.cooking
 
     async def async_turn_on(self, **kwargs: Any) -> None:
-        # Already on. Home Assistant calls this anyway, and a second start
-        # would replace the running cook with the next cook's settings.
-        if self.appliance.status.cooking:
+        # Already on, or just turned on and waiting for the cook to show up.
+        # Home Assistant calls this anyway, and a second start would replace
+        # the cook with the next cook's settings.
+        if self.appliance.status.cooking or self.coordinator.start_pending(self.appliance):
             return
         await self.coordinator.async_start_cook(self.appliance)
 
@@ -77,9 +78,9 @@ class CookSwitch(BrevilleSwitch):
     async def async_start_cook_service(self, **kwargs: Any) -> None:
         """breville_cooking.start_cook: start a cook with explicit settings."""
         appliance = self.appliance
-        if appliance.status.cooking:
+        if appliance.status.cooking or self.coordinator.start_pending(appliance):
             # As in the app: one cook at a time. Starting another would send a
-            # new recipe to a running appliance, which nobody has tried.
+            # new recipe over the open cook.
             raise ServiceValidationError(translation_domain=DOMAIN, translation_key="cook_running")
         settings = replace(appliance.settings)
         if (mode := kwargs.get(ATTR_MODE)) is not None:

@@ -114,6 +114,31 @@ export function unitOf(hass: HomeAssistant, entity: HassEntity | undefined): str
   return typeof unit === "string" && unit ? unit : temperatureUnit(hass);
 }
 
+/** A temperature in `unit` (°C, °F or K) in °C; null for a unit that isn't one. */
+function celsiusFrom(value: number, unit: unknown): number | null {
+  if (unit === "°C") return value;
+  if (unit === "°F") return ((value - 32) * 5) / 9;
+  if (unit === "K") return value - 273.15;
+  return null;
+}
+
+/**
+ * A temperature in the user's unit, from one in `unit`. A sensor can be given its own display
+ * unit, while the number entities and the panel use the user's; a value in no known unit is
+ * taken to be in theirs.
+ */
+export function inUserUnit(hass: HomeAssistant, value: number, unit: unknown): number {
+  const celsius = celsiusFrom(value, unit);
+  return celsius === null ? value : fromCelsius(hass, celsius);
+}
+
+/** A temperature entity's value in the user's unit, whatever display unit it was given. */
+export function temperatureOf(ctx: ApplianceContext, key: string, domain: EntityDomain): number | null {
+  const entity = ctx.state(key, domain);
+  const value = toNumber(stateValue(entity));
+  return value === null ? null : inUserUnit(ctx.hass, value, entity?.attributes?.unit_of_measurement);
+}
+
 function language(hass: Pick<HomeAssistant, "locale" | "language">): string {
   return hass.locale?.language || hass.language || "en";
 }
@@ -179,6 +204,35 @@ export function decimalsFor(ctx: ApplianceContext): number {
 export function timeZone(hass: Pick<HomeAssistant, "locale" | "config">): string | undefined {
   const choice = hass.locale?.time_zone;
   return choice === "server" ? hass.config?.time_zone || undefined : undefined;
+}
+
+/**
+ * How far the user's clock is ahead of UTC at `ms`, in ms: in the zone the panel shows times in
+ * (`timeZone`), else the browser's. Rounding a time plus this to a whole hour gives a whole hour
+ * on their clock, also in zones a half or quarter hour off UTC.
+ */
+export function zoneOffsetMs(hass: Pick<HomeAssistant, "locale" | "config">, ms: number): number {
+  const zone = timeZone(hass);
+  if (zone) {
+    try {
+      const parts = new Intl.DateTimeFormat("en-US", {
+        timeZone: zone,
+        hourCycle: "h23",
+        year: "numeric",
+        month: "numeric",
+        day: "numeric",
+        hour: "numeric",
+        minute: "numeric",
+        second: "numeric",
+      }).formatToParts(ms);
+      const get = (type: string) => Number(parts.find((part) => part.type === type)?.value);
+      const wall = Date.UTC(get("year"), get("month") - 1, get("day"), get("hour"), get("minute"), get("second"));
+      if (Number.isFinite(wall)) return wall - (ms - (ms % 1000));
+    } catch {
+      // An unknown zone: the browser's, as formatting falls back to.
+    }
+  }
+  return -new Date(ms).getTimezoneOffset() * 60_000;
 }
 
 /** Whether the browser's own locale uses a 12-hour clock, as "system" asks. */
@@ -279,7 +333,8 @@ export function spokenDuration(hass: Pick<HomeAssistant, "locale" | "language">,
   return parts.filter(Boolean).join(", ");
 }
 
-const SECONDS_PER: Record<string, number> = { ms: 0.001, s: 1, min: 60, h: 3600, d: 86400 };
+// Every unit Home Assistant offers for a duration sensor's display.
+const SECONDS_PER: Record<string, number> = { "μs": 0.000001, ms: 0.001, s: 1, min: 60, h: 3600, d: 86400, w: 604800 };
 
 /** A duration sensor in seconds, whatever display unit the user picked for it. */
 export function durationSeconds(entity: HassEntity | undefined): number | null {

@@ -415,3 +415,31 @@ async def test_saved_presets_are_loaded_and_bad_ones_skipped(
     message = await subscribe(await hass_ws_client(hass))
     custom = [preset for preset in message["presets"] if not preset["builtin"]]
     assert [preset["name"] for preset in custom] == ["Toast it"]
+
+
+async def test_saving_during_a_cook_saves_that_cook(
+    hass: HomeAssistant, entry: MockConfigEntry, socket: FakeSocket, hass_ws_client
+) -> None:
+    """While a cook is under way the panel shows its settings, so they're what's saved."""
+    client = await hass_ws_client(hass)
+    await subscribe(client)
+    # The next cook is set to 60 °C held; the Joule cooks at 56 °C for 5 minutes.
+    await hass.services.async_call(
+        "number", "set_value", {"entity_id": "number.countertop_target_temperature", "value": 60},
+        blocking=True,
+    )
+    await push(hass, socket, csj("ACTIVE", 3, timeRemaining=240))
+    saved = await command(client, "save_preset", device_id=device_id(hass, JOULE), name="This one")
+    assert saved["result"]["preset"]["settings"] == {"temperature_c": 56.0, "duration_s": 300}
+
+    # The oven bakes at 350 °F for 20 minutes, started elsewhere; its next cook is a roast.
+    await push(hass, socket, OVEN_IDLE)
+    await hass.services.async_call(
+        "select", "select_option", {"entity_id": "select.kitchen_oven_mode", "option": "roast"}, blocking=True
+    )
+    assert hass.states.get("select.kitchen_oven_mode").state == "roast"
+    await push(hass, socket, real_oven(30, timers=[{"id": 0, "state": 1, "down_from_n": 1200, "now": 1200}]))
+    saved = await command(client, "save_preset", device_id=device_id(hass, OVEN), name="Bake")
+    settings = saved["result"]["preset"]["settings"]
+    assert (settings["mode"], round(settings["temperature_c"], 2), settings["duration_s"]) == ("bake", 176.67, 1200)
+    assert settings["convection"] == "on"

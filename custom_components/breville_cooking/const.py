@@ -12,6 +12,9 @@ APPLIANCE_REFRESH_INTERVAL = timedelta(minutes=30)
 WS_RECONNECT_MIN = 5.0
 WS_RECONNECT_FACTOR = 1.8
 WS_RECONNECT_MAX = 300.0
+# A connection that stayed up this long is retried soon after it drops; one that
+# drops sooner keeps backing off.
+WS_STABLE_AFTER = 60.0
 
 # Brand of the account's app. Sage is the brand in the UK, Europe and the UAE;
 # these are the countries of the Sage app's locales.

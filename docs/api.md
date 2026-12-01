@@ -111,6 +111,9 @@ The integration handles them like this:
 The response has a new `id_token`. If it has no new `refresh_token`, keep the
 old one. The integration refreshes when the `id_token` is within 5 minutes of
 its `exp`. It also refreshes once after any 401, then retries the request.
+A request still refused with a fresh token may be refused for itself alone, so
+the integration only asks for a new login when the account's appliance list is
+refused too.
 
 ### REST headers
 
@@ -216,7 +219,8 @@ This starts a Joule at 55 °C for 30 minutes:
 ```
 
 - `locale` is a language and country, such as `en-US` or `de-DE`. The
-  integration sends Home Assistant's.
+  integration sends Home Assistant's language and country. Without a country it
+  sends the language alone (`de`), or `en-US` for English.
 - `steps` is the recipe, in each model's format below.
 - The app can also send `userDefinedParams`. The integration never does.
 
@@ -588,7 +592,9 @@ Authorization: Bearer <id_token>
 ```
 
 A 401 during the handshake means the token has expired. Refresh it and try
-again.
+again. The integration does the same after a 403. A connection refused with a
+fresh token is only taken for a lost login when the account's appliance list is
+refused too; otherwise the integration keeps trying, backing off.
 
 The client sends JSON messages:
 
@@ -807,7 +813,9 @@ Error codes, from the app:
 ## Timers
 
 **Joule (verified):** `cookTime` is the timer's length. `timeRemaining` is 0
-until the timer starts, then counts down.
+until the timer starts, then counts down. A cook without a timer has no time
+left to show: the integration reports Time remaining as unknown when `cookTime`
+is 0 or missing (from the app's recipe format; not yet seen on a Joule).
 
 **Joule Turbo and Joule Oven (verified on both):** each timer has these
 fields:

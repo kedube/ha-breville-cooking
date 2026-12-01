@@ -157,7 +157,7 @@
       "attributes": {
         "min": 122.0,
         "max": 482.0,
-        "step": 5.0,
+        "step": 1.0,
         "mode": "box",
         "unit_of_measurement": "°F",
         "device_class": "temperature",

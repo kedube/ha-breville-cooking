@@ -2,7 +2,11 @@ import { describe, expect, it } from "vitest";
 import type { OvenState, SousVideState } from "../src/drawings/types";
 import { kindModel } from "../src/kinds/index";
 import type { Control, Section } from "../src/kinds/types";
-import { contextFor } from "./context";
+import { makeTranslate } from "../src/i18n";
+import { makeContext } from "../src/kinds/index";
+import { contextFor, SHARED_DATA } from "./context";
+import { fakeHass } from "./fixtures/hass";
+import { FIXTURES } from "./fixtures/panel";
 
 function sections(name: string, options = {}): Section[] {
   const ctx = contextFor(name, options);
@@ -232,5 +236,46 @@ describe("the oven", () => {
       "Joule Oven Air Fryer Pro in brushed stainless steel. Cooking. Air fry, 400°. Inside 370 °F. 8 minutes left. " +
         "Rack in position 3 with fries on the air fry basket. The fan is on high.",
     );
+  });
+});
+
+describe("audit fixes", () => {
+  it("holds a Joule cook without a timer until stopped, not at 0:00", () => {
+    const ctx = contextFor("joule-holding");
+    const model = kindModel(ctx.appliance);
+    expect(model.phase(ctx)).toBe("cooking");
+    expect(model.infoRows(ctx)).toContainEqual({ label: "Time", value: "Until stopped" });
+    const left = control(model.sections(ctx), "cook", "time_left");
+    expect(left).toMatchObject({ kind: "reading", value: "Until stopped" });
+    expect(model.describe(ctx)).not.toMatch(/minutes? left/);
+  });
+
+  it("reads the water in the user's unit when the sensor shows another", () => {
+    const fixture = FIXTURES["joule-cooking"];
+    const id = fixture.appliance.entities.current_temperature.sensor!;
+    const sensor = fixture.states[id];
+    const hass = fakeHass([fixture]).withStates({
+      [id]: { state: "132.4", attributes: { ...sensor.attributes, unit_of_measurement: "°F" } },
+    });
+    const ctx = makeContext(fixture.appliance, hass, makeTranslate("en"), Date.parse(fixture.now), SHARED_DATA);
+    const model = kindModel(ctx.appliance);
+    expect(model.infoRows(ctx)[0]).toEqual({ label: "Water", value: "55.8° of 56°" });
+    const start = control(model.sections(ctx), "cook", "stop");
+    expect(start).toBeDefined();
+    expect(model.describe(ctx)).toContain("55.8 °C");
+    expect((model.drawingState(ctx) as SousVideState).waterC).toBeCloseTo(55.78, 1);
+  });
+
+  it("reads the oven in the user's unit when its sensor shows another", () => {
+    const fixture = FIXTURES["oven-cooking"];
+    const id = fixture.appliance.entities.current_temperature.sensor!;
+    const sensor = fixture.states[id];
+    const fahrenheit = Number(sensor.state);
+    const hass = fakeHass([fixture]).withStates({
+      [id]: { state: String(((fahrenheit - 32) * 5) / 9), attributes: { ...sensor.attributes, unit_of_measurement: "°C" } },
+    });
+    const ctx = makeContext(fixture.appliance, hass, makeTranslate("en"), Date.parse(fixture.now), SHARED_DATA);
+    const plain = contextFor("oven-cooking");
+    expect(kindModel(ctx.appliance).describe(ctx)).toBe(kindModel(plain.appliance).describe(plain));
   });
 });

@@ -30,6 +30,8 @@ def client_class(socket: FakeSocket) -> Generator[MagicMock]:
     with patch("custom_components.breville_cooking.BrevilleClient", autospec=True) as cls:
         mock = cls.return_value
         mock.get_appliances.return_value = APPLIANCES
+        # A refused request is about the request, unless a test says the login is refused.
+        mock.login_rejected.return_value = False
         mock.websocket.return_value = socket
         yield cls
 

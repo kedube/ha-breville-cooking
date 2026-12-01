@@ -5,6 +5,7 @@ import { latestCook, parseRows, points, thin } from "../src/data/history";
 import { presetFits, presetName, presetSummary } from "../src/data/presets";
 import { parseRoute, routePath } from "../src/data/route";
 import { makeTranslate } from "../src/i18n";
+import { durationSeconds, inUserUnit, zoneOffsetMs } from "../src/kinds/common";
 import type { Preset } from "../src/types";
 import { atTemperatureSince, niceTicks, valueAt } from "../src/views/chart";
 import { SHARED_DATA } from "./context";
@@ -150,5 +151,44 @@ describe("announcements", () => {
     expect(announcer.observe([{ id: "a", name: "Countertop", phase: "error", error: "Low water level" }], t)).toBe(
       "Countertop: Low water level.",
     );
+  });
+});
+
+describe("units and zones", () => {
+  it("read a duration sensor in any unit Home Assistant offers", () => {
+    const at = "2026-10-25T18:00:00+00:00";
+    const entity = (state: string, unit: string) => ({
+      entity_id: "sensor.x",
+      state,
+      attributes: { unit_of_measurement: unit },
+      last_changed: at,
+      last_updated: at,
+    });
+    expect(durationSeconds(entity("1", "w"))).toBe(604800);
+    expect(durationSeconds(entity("2500000", "μs"))).toBeCloseTo(2.5);
+    expect(durationSeconds(entity("72", "min"))).toBe(4320);
+  });
+
+  it("put a temperature in the user's unit, from whatever unit it shows", () => {
+    const metric = fakeHass([FIXTURES["joule-idle"]]);
+    const us = fakeHass([FIXTURES["joule-idle"]], { units: "us_customary" });
+    expect(inUserUnit(metric, 132.8, "°F")).toBeCloseTo(56);
+    expect(inUserUnit(metric, 329.15, "K")).toBeCloseTo(56);
+    expect(inUserUnit(us, 56, "°C")).toBeCloseTo(132.8);
+    expect(inUserUnit(us, 132.8, "°F")).toBe(132.8);
+    // No unit, or one that isn't a temperature's: taken as the user's.
+    expect(inUserUnit(metric, 56, undefined)).toBe(56);
+  });
+
+  it("knows the user's clock, a half or quarter hour off UTC too", () => {
+    const at = Date.UTC(2026, 0, 15, 12, 0);
+    const server = (zone: string) => ({ locale: { language: "en", time_zone: "server" }, config: { time_zone: zone } }) as never;
+    expect(zoneOffsetMs(server("Asia/Kolkata"), at)).toBe(5.5 * 3600_000);
+    expect(zoneOffsetMs(server("America/St_Johns"), at)).toBe(-3.5 * 3600_000);
+    expect(zoneOffsetMs(server("Asia/Kathmandu"), at)).toBe(5.75 * 3600_000);
+    expect(zoneOffsetMs(server("UTC"), at)).toBe(0);
+    // The browser's zone otherwise, as times are shown in.
+    const browser = { locale: { language: "en" }, config: { time_zone: "Asia/Kolkata" } } as never;
+    expect(zoneOffsetMs(browser, at)).toBe(-new Date(at).getTimezoneOffset() * 60_000);
   });
 });

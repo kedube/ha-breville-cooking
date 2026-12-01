@@ -6,6 +6,45 @@ in `custom_components/breville_cooking/manifest.json`. Add entries under
 version's, and publishes it as the release notes' Highlights.
 
 ## Unreleased
+- **A Joule cook without a timer shows "Until stopped".** Time remaining was 0,
+  and the sidebar panel showed the cook paused at 0:00. Time remaining is now
+  unknown while such a cook holds its temperature.
+- **An appliance error during a cook leaves the Cook switch on.** It turned off,
+  so the cook still open on the appliance couldn't be stopped from it, and
+  turning it on would have started a new cook over it.
+- **A second start is refused until the first cook shows up.** Starting twice
+  in quick succession, from the Cook switch, the start_cook action or the
+  sidebar panel, sent a second recipe that replaced the first. The panel's
+  Start button now stays busy until the cook appears.
+- **Fewer requests to log in again.** A command or live connection refused for
+  some other reason than the login was taken for an expired login. The
+  integration now checks the login first, and otherwise keeps trying.
+- **Restarting Home Assistant during a cook keeps the next cook's settings.**
+  The next cook took the running cook's temperature, time (or the time left on
+  a Joule Turbo) and oven mode.
+- **The live connection backs off when the cloud keeps dropping it.** A
+  connection dropped as soon as it was made was retried every 5 seconds.
+- **The oven's Target temperature steps by whole degrees in °F.** Its 5° steps
+  counted from the lowest temperature, so 350 °F and 400 °F were off the steps.
+- **A Joule's Cook end no longer flips between two minutes.**
+- **A Joule Turbo's running cook can't be set to no time.** Nobody knows what
+  the Turbo does with it; set a time instead, or stop the cook.
+- **Devices follow names changed in the Breville+ app.**
+- **Cooks carry Home Assistant's language when no country is set,** instead of
+  US English.
+- **Sidebar panel fixes:**
+  - The Stop button no longer stays greyed out when a cook ends while its
+    question is open.
+  - Temperatures read correctly when the Temperature sensor is set to show
+    another unit.
+  - A custom cook time being typed during a Joule Turbo cook is no longer reset
+    every minute.
+  - Saving the current settings as a preset during a cook saves that cook, as
+    shown.
+  - When live updates stop after the panel has loaded, a banner says so, with a
+    way to try again.
+  - The chart's time labels fall on round times of the user's clock, also in
+    time zones a half or quarter hour off UTC.
 
 ## 0.16 — 2026-11-29
 - **A Joule Turbo cook whose timer has run out shows Done.** Status showed

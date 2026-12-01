@@ -6,6 +6,7 @@
   "overview.loading": "Chargement des appareils…",
   "overview.error_title": "Impossible de charger les appareils",
   "overview.retry": "Réessayer",
+  "overview.updates_stopped": "Les mises à jour en direct se sont arrêtées.",
   "overview.empty_title": "Aucun appareil pour l'instant",
   "overview.empty_text": "Les appareils apparaissent ici dès que l'intégration Breville+ Cooking les a ajoutés. Ajoutez un compte ou activez le panneau de la barre latérale dans ses options.",
   "overview.empty_text_user": "Les appareils apparaissent ici dès qu'un administrateur les a ajoutés à l'intégration Breville+ Cooking.",

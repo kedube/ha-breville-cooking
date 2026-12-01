@@ -33,6 +33,8 @@ from .api import (
     BrevilleAuthError,
     BrevilleClient,
     BrevilleError,
+    BrevilleUnauthorized,
+    BrevilleWebsocketRejected,
     MODEL_CSJ100,
     StopRecipeReason,
     auto_start_update,
@@ -40,6 +42,7 @@ from .api import (
 )
 from .appliance import (
     FINISH_WAIT_MODELS,
+    MINUTE,
     MODELS,
     ApplianceStatus,
     AutoStart,
@@ -67,6 +70,7 @@ from .const import (
     WS_RECONNECT_FACTOR,
     WS_RECONNECT_MAX,
     WS_RECONNECT_MIN,
+    WS_STABLE_AFTER,
 )
 
 if TYPE_CHECKING:
@@ -77,6 +81,11 @@ _T = TypeVar("_T")
 
 # Seconds a cook stays Ready for food before Start timer automatically presses Continue.
 AUTO_START_GRACE_S = 3.0
+
+# A cook takes a few seconds to show up after it's started. Another start in
+# that time would replace it, so it's refused until the cook shows up or this
+# long has passed.
+START_PENDING_S = 30.0
 
 # An appliance reports its timer's end, not the time left, and may not report
 # again for a long while (issue #2): Time remaining is worked out again each
@@ -110,6 +119,8 @@ class Appliance:
     )
     # A cook Home Assistant started whose timer it starts itself (see AutoStart).
     auto_start: AutoStart | None = None
+    # When Home Assistant last sent a start (monotonic seconds), until the cook shows up.
+    start_sent_at: float | None = None
     # Cancels the next countdown of a running timer's time left.
     cancel_countdown: CALLBACK_TYPE | None = field(default=None, repr=False, compare=False)
 
@@ -162,18 +173,28 @@ class BrevilleCoordinator(DataUpdateCoordinator[dict[str, Appliance]]):
                     _LOGGER.info("Ignoring unsupported appliance model %s", model)
                 continue
             listed.add(serial)
+            name = raw.get("name") if isinstance(raw.get("name"), str) else None
             if (appliance := self.appliances.get(serial)) is None:
+                item_number = raw.get("itemNumber")
                 appliance = self.appliances[serial] = Appliance(
-                    serial, model, raw.get("name"), raw.get("itemNumber"),
+                    serial, model, name,
+                    item_number if isinstance(item_number, str) else None,
                     default_settings(model),
                 )
                 added.append(appliance)
-            elif raw.get("name"):
-                appliance.name = raw["name"]
+            elif name and name != appliance.name:
+                # Renamed in the app: the device follows, unless it was renamed
+                # in Home Assistant, which keeps its own name.
+                appliance.name = name
+                self._update_device(appliance, name=name)
         # Appliances that left the account go unavailable; their devices can
-        # then be deleted (async_remove_config_entry_device).
+        # then be deleted (async_remove_config_entry_device). One that comes
+        # back is listened to again.
         for serial, appliance in self.appliances.items():
-            appliance.on_account = serial in listed
+            on_account = serial in listed
+            if on_account and not appliance.on_account:
+                added.append(appliance)
+            appliance.on_account = on_account
         if added and (socket := self._socket) is not None and socket.connected:
             for appliance in added:
                 # A failure means the socket is going down, and the reconnect
@@ -195,6 +216,7 @@ class BrevilleCoordinator(DataUpdateCoordinator[dict[str, Appliance]]):
         if (appliance := self.appliances.pop(serial, None)) is None:
             return
         self._stop_countdown(appliance)
+        self._tracker.forget(serial)
         if self._socket is not None and self._socket.connected:
             with contextlib.suppress(BrevilleError, aiohttp.ClientError):
                 await self._socket.unsubscribe(serial)
@@ -209,15 +231,21 @@ class BrevilleCoordinator(DataUpdateCoordinator[dict[str, Appliance]]):
 
     async def _run_websocket(self) -> None:
         delay = WS_RECONNECT_MIN
+        # Logged once while the cloud keeps refusing the connection.
+        rejection_logged = False
         while True:
             socket = self.client.websocket()
+            connected_at: float | None = None
             try:
                 await socket.connect()
+                connected_at = time.monotonic()
+                rejection_logged = False
                 self._socket = socket
                 self._set_connected(True)
-                delay = WS_RECONNECT_MIN
                 for appliance in list(self.appliances.values()):
-                    await socket.subscribe(appliance.serial, appliance.model)
+                    # One that left the account has nothing to say.
+                    if appliance.on_account:
+                        await socket.subscribe(appliance.serial, appliance.model)
                 async for msg in socket.messages():
                     self._safely_handle_message(msg)
                 _LOGGER.debug("Websocket closed")
@@ -225,6 +253,20 @@ class BrevilleCoordinator(DataUpdateCoordinator[dict[str, Appliance]]):
                 _LOGGER.warning("Breville session expired; re-authentication required")
                 self.config_entry.async_start_reauth(self.hass)
                 return
+            except BrevilleWebsocketRejected as err:
+                # The login may be fine, and the refusal pass: only the
+                # account's own appliance list being refused too means it isn't.
+                if await self.client.login_rejected():
+                    _LOGGER.warning("Breville session expired; re-authentication required")
+                    self.config_entry.async_start_reauth(self.hass)
+                    return
+                if not rejection_logged:
+                    rejection_logged = True
+                    _LOGGER.warning(
+                        "Breville's cloud refused the live connection (%s) though the login "
+                        "works; trying again",
+                        err,
+                    )
             except (BrevilleError, aiohttp.ClientError, ConnectionError, TimeoutError) as err:
                 _LOGGER.debug("Websocket error: %s", err)
             except Exception:  # keep the live connection alive whatever happens
@@ -233,6 +275,10 @@ class BrevilleCoordinator(DataUpdateCoordinator[dict[str, Appliance]]):
                 self._socket = None
                 self._set_connected(False)
                 await socket.close()
+            if connected_at is not None and time.monotonic() - connected_at >= WS_STABLE_AFTER:
+                # It was up for a while: try again soon. One the cloud drops as
+                # soon as it's made keeps backing off instead.
+                delay = WS_RECONNECT_MIN
             await asyncio.sleep(delay)
             delay = min(delay * WS_RECONNECT_FACTOR, WS_RECONNECT_MAX)
 
@@ -284,8 +330,10 @@ class BrevilleCoordinator(DataUpdateCoordinator[dict[str, Appliance]]):
         appliance.state = self._tracker.state(update.serial)
         firmware = appliance.status.firmware
         appliance.status = parse_status(appliance.model, appliance.state, previous=appliance.status)
+        if appliance.status.cooking:
+            appliance.start_sent_at = None  # the cook it started has shown up
         if appliance.status.firmware and appliance.status.firmware != firmware:
-            self._update_sw_version(appliance)
+            self._update_device(appliance, sw_version=appliance.status.firmware)
         self._check_auto_start(appliance)
         self._schedule_countdown(appliance)
         self._update_appliance_listeners(appliance)
@@ -375,13 +423,14 @@ class BrevilleCoordinator(DataUpdateCoordinator[dict[str, Appliance]]):
             )
 
     @callback
-    def _update_sw_version(self, appliance: Appliance) -> None:
+    def _update_device(self, appliance: Appliance, **changes: Any) -> None:
+        """Update the appliance's device, such as its firmware version or name."""
         # By config entry: async_get_device stops working in Home Assistant 2027.8, and its
         # replacements don't exist in the oldest versions this supports.
         registry = dr.async_get(self.hass)
         for device in dr.async_entries_for_config_entry(registry, self.config_entry.entry_id):
             if (DOMAIN, appliance.serial) in device.identifiers:
-                registry.async_update_device(device.id, sw_version=appliance.status.firmware)
+                registry.async_update_device(device.id, **changes)
                 return
 
     # -- commands --------------------------------------------------------------
@@ -400,10 +449,19 @@ class BrevilleCoordinator(DataUpdateCoordinator[dict[str, Appliance]]):
                 translation_placeholders={"product": MODELS[appliance.model].product},
             )
 
+    def start_pending(self, appliance: Appliance) -> bool:
+        """Whether a cook Home Assistant just started has yet to show up."""
+        sent = appliance.start_sent_at
+        return sent is not None and time.monotonic() - sent < START_PENDING_S
+
     async def async_start_cook(
         self, appliance: Appliance, settings: CookSettings | None = None
     ) -> None:
         self._ensure_control_allowed(appliance)
+        if appliance.status.cooking or self.start_pending(appliance):
+            # As in the app: one cook at a time. Another start would send a new
+            # recipe over the open cook, or the one just sent.
+            raise ServiceValidationError(translation_domain=DOMAIN, translation_key="cook_running")
         settings = settings or appliance.settings
         if (problem := cook_limit_problem(appliance.model, settings)) is not None:
             raise ServiceValidationError(
@@ -427,6 +485,8 @@ class BrevilleCoordinator(DataUpdateCoordinator[dict[str, Appliance]]):
             if settings.auto_start_timer and appliance.model in FINISH_WAIT_MODELS
             else None
         )
+        # Before the request: a second start while it's on its way is refused too.
+        appliance.start_sent_at = time.monotonic()
         try:
             await self._call(
                 self.client.load_manual_recipe(
@@ -437,8 +497,9 @@ class BrevilleCoordinator(DataUpdateCoordinator[dict[str, Appliance]]):
                     locale=self._locale(),
                 )
             )
-        except HomeAssistantError:
+        except BaseException:
             appliance.auto_start = None
+            appliance.start_sent_at = None
             raise
         if settings.auto_start_timer and appliance.model == MODEL_CSJ100:
             await self._arm_auto_start(appliance)
@@ -462,6 +523,7 @@ class BrevilleCoordinator(DataUpdateCoordinator[dict[str, Appliance]]):
 
     async def async_stop_cook(self, appliance: Appliance) -> None:
         appliance.auto_start = None
+        appliance.start_sent_at = None  # what was started is stopped
         await self._call(
             self.client.stop_recipe(
                 appliance.serial,
@@ -518,6 +580,16 @@ class BrevilleCoordinator(DataUpdateCoordinator[dict[str, Appliance]]):
             raise ServiceValidationError(
                 translation_domain=DOMAIN, translation_key="stop_cook_first"
             )
+        if duration_s is not None and duration_s < MINUTE:
+            # Nobody knows what a running cook does with no time: a running
+            # cook's time can't be taken away, only changed.
+            raise ServiceValidationError(
+                translation_domain=DOMAIN,
+                translation_key="duration_out_of_range",
+                translation_placeholders=self._limit_placeholders(
+                    LimitProblem("duration_out_of_range", MINUTE, MODELS[appliance.model].max_cook_s)
+                ),
+            )
         try:
             edit = build_edit(
                 appliance.model, appliance.state, appliance.status,
@@ -549,6 +621,18 @@ class BrevilleCoordinator(DataUpdateCoordinator[dict[str, Appliance]]):
             raise HomeAssistantError(
                 translation_domain=DOMAIN, translation_key="auth_expired"
             ) from err
+        except BrevilleUnauthorized as err:
+            # Refused with a fresh login: the login, or only this request.
+            if await self.client.login_rejected():
+                self.config_entry.async_start_reauth(self.hass)
+                raise HomeAssistantError(
+                    translation_domain=DOMAIN, translation_key="auth_expired"
+                ) from err
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="request_failed",
+                translation_placeholders={"error": str(err)},
+            ) from err
         except (BrevilleError, aiohttp.ClientError, TimeoutError) as err:
             raise HomeAssistantError(
                 translation_domain=DOMAIN,
@@ -569,8 +653,11 @@ class BrevilleCoordinator(DataUpdateCoordinator[dict[str, Appliance]]):
         return {"min": degrees(problem.low), "max": degrees(problem.high)}
 
     def _locale(self) -> str:
+        """The cook's locale: Home Assistant's language, with its country when it has one."""
         language = self.hass.config.language or "en"
         if "-" in language:
             return language
-        country = self.hass.config.country
-        return f"{language}-{country}" if country else "en-US"
+        if country := self.hass.config.country:
+            return f"{language}-{country}"
+        # English as the app sends it; another language on its own, rather than as English.
+        return "en-US" if language == "en" else language

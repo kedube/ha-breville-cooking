@@ -28,6 +28,10 @@ const CHEVRON = svg`<path d="M7.4 8.6 12 13.2l4.6-4.6L18 10l-6 6-6-6z" />`;
 
 let views = 0;
 
+// After Start, the cook takes a few seconds to show up, and the integration refuses another start
+// until it does: Start stays busy until the Cook switch turns on, or for at most this long.
+const START_SETTLE_MS = 30_000;
+
 function without<T>(record: Record<string, T>, key: string): Record<string, T> {
   const copy = { ...record };
   delete copy[key];
@@ -47,6 +51,7 @@ export class ApplianceView extends LitElement {
     now: { attribute: false },
     pending: { state: true },
     errors: { state: true },
+    starting: { state: true },
   };
 
   declare hass: HomeAssistant | undefined;
@@ -59,6 +64,8 @@ export class ApplianceView extends LitElement {
   declare pending: Record<string, boolean>;
   /** Home Assistant's message for the last rejected call, by section and control id. */
   declare errors: Record<string, string>;
+  /** Starts sent whose cook hasn't shown up yet: the Cook switch, and when to stop waiting. */
+  declare starting: Record<string, { entityId: string; until: number }>;
 
   // Drawings prefix their SVG ids with it, which the drawing contract asks to be unique.
   private readonly uid = `bcv${++views}`;
@@ -72,6 +79,7 @@ export class ApplianceView extends LitElement {
     this.shared = NO_SHARED;
     this.pending = {};
     this.errors = {};
+    this.starting = {};
     // A preset filled in the settings: Start is next, and nothing starts by itself.
     this.addEventListener(PRESET_APPLIED, () => void this.focusStart());
   }
@@ -118,7 +126,16 @@ export class ApplianceView extends LitElement {
     if (changed.has("appliance") && before?.device_id !== this.appliance?.device_id) {
       this.pending = {};
       this.errors = {};
+      this.starting = {};
     }
+    const waiting = Object.entries(this.starting).filter(([key]) => this.isStarting(key));
+    if (waiting.length !== Object.keys(this.starting).length) this.starting = Object.fromEntries(waiting);
+  }
+
+  /** Whether a start sent from this control is still waiting for its cook to show up. */
+  private isStarting(key: string): boolean {
+    const start = this.starting[key];
+    return Boolean(start && Date.now() < start.until && this.hass?.states[start.entityId]?.state !== "on");
   }
 
   private async apply(key: string, control: Control, value: unknown): Promise<void> {
@@ -128,6 +145,9 @@ export class ApplianceView extends LitElement {
     this.errors = without(this.errors, key);
     try {
       await applyAction(hass, control.action, value);
+      if (control.action.type === "switch_on") {
+        this.starting = { ...this.starting, [key]: { entityId: control.action.entity_id, until: Date.now() + START_SETTLE_MS } };
+      }
     } catch (error) {
       const message = await localizedError(hass, error);
       this.errors = { ...this.errors, [key]: message || translatorFor(hass)("full.failed") };
@@ -267,7 +287,7 @@ export class ApplianceView extends LitElement {
           return html`<div class="control" data-control=${control.id}>
             ${renderControl(control, {
               t,
-              pending: Boolean(this.pending[key]),
+              pending: Boolean(this.pending[key]) || this.isStarting(key),
               error: this.errors[key] ?? null,
               onValue: (event) => void this.apply(key, control, event.detail.value),
               quiet,

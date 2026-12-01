@@ -6,6 +6,7 @@
   "overview.loading": "Loading appliances…",
   "overview.error_title": "Couldn't load the appliances",
   "overview.retry": "Try again",
+  "overview.updates_stopped": "Live updates have stopped.",
   "overview.empty_title": "No appliances yet",
   "overview.empty_text": "Appliances appear here once the Breville+ Cooking integration has added them. Add an account, or turn on the sidebar panel in its options.",
   "overview.empty_text_user": "Appliances appear here once an administrator has added them to the Breville+ Cooking integration.",

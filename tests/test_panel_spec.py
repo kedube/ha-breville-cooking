@@ -2,15 +2,20 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 
 from custom_components.breville_cooking.appliance import (
     MODELS,
     OVEN_MODES,
     TASK_ENGINE_MODES,
+    ApplianceStatus,
     CookSettings,
+    CookState,
     Kind,
     default_settings,
+    oven_mode_defaults,
 )
 from custom_components.breville_cooking.panel_spec import (
     OVEN_DRAWING,
@@ -30,6 +35,7 @@ from custom_components.breville_cooking.presets import (
     read_custom,
     settings_preset,
     short_enough,
+    shown_settings,
 )
 
 SEAFOOD = {"salmon", "white_fish", "shrimp"}
@@ -195,3 +201,26 @@ def test_bad_stored_presets_are_skipped() -> None:
     presets = read_custom({"presets": [good, {"id": "b"}, {**good, "kind": "grill"}, 3]})
     assert [preset.id for preset in presets] == ["a"]
     assert read_custom({"presets": [good] * 60}) == presets * 50
+
+
+def test_shown_settings_are_a_running_cooks() -> None:
+    """While a cook is under way, what the entities show; otherwise the next cook's settings."""
+    nxt = CookSettings(temperature_c=60.0, duration_s=None, auto_start_timer=True)
+    idle = ApplianceStatus(online=True, state=CookState.IDLE)
+    assert shown_settings("CSJ100", nxt, idle) is nxt
+    holding = ApplianceStatus(online=True, state=CookState.COOKING, target_temp_c=57.0)
+    assert (shown_settings("BSV600", nxt, holding).temperature_c, shown_settings("BSV600", nxt, holding).duration_s) == (57.0, None)
+
+    oven = replace(oven_mode_defaults(OVEN_MODES["bake"]), keep_warm=True)
+    broiling = ApplianceStatus(online=True, state=CookState.COOKING, mode="broil", level=1, cook_time_s=300,
+                               convection="off", target_temp_c=None)
+    shown = shown_settings("BOV950", oven, broiling)
+    assert (shown.mode, shown.level, shown.duration_s, shown.convection, shown.keep_warm) == ("broil", 1, 300, "off", True)
+    # Preheating, before the oven reports its timer: the time isn't known, so it's the mode's.
+    preheating = replace(broiling, state=CookState.PREHEATING, mode="air_fry", level=None, cook_time_s=None,
+                         convection="super", target_temp_c=205.0)
+    shown = shown_settings("BOV950", oven, preheating)
+    assert (shown.mode, shown.temperature_c, shown.duration_s) == ("air_fry", 205.0, OVEN_MODES["air_fry"].default_seconds())
+    # Started on the oven in a mode that can't be sent: nothing of it to save.
+    toasting = replace(broiling, mode="toast")
+    assert shown_settings("BOV950", oven, toasting) is oven

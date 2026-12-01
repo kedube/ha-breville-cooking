@@ -144,6 +144,21 @@ class BrevilleApiError(BrevilleError):
         self.body = body
 
 
+class BrevilleUnauthorized(BrevilleApiError):
+    """A request rejected with 401 even after refreshing the login.
+
+    It may be the login, or only this request (an appliance the account can no
+    longer use, say): BrevilleClient.login_rejected tells which.
+    """
+
+
+class BrevilleWebsocketRejected(BrevilleError):
+    """The websocket refused the connection (401 or 403) even with a fresh login.
+
+    As with BrevilleUnauthorized, the login itself may be fine.
+    """
+
+
 def decode_jwt_claims(token: str) -> dict[str, Any]:
     """Return the (unverified) claims of a JWT."""
     if not isinstance(token, str):
@@ -206,7 +221,8 @@ class Tokens:
 
 
 async def _read_body(resp: aiohttp.ClientResponse) -> Any:
-    text = await resp.text()
+    # A body that isn't valid text is only shown in errors and diagnostics.
+    text = await resp.text(errors="replace")
     if not text:
         return None
     try:
@@ -375,7 +391,7 @@ def parse_message(msg: Any) -> StateUpdate | None:
     version = msg.get("version")
     try:
         version = int(version) if version is not None else None
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):  # OverflowError: Infinity
         version = None
     return StateUpdate(
         serial, message_type, state, message_type == MSG_STATE_REPORT, version
@@ -537,8 +553,8 @@ class BrevilleClient:
             if _retry:
                 await self.id_token(force_refresh=True, replacing=token)
                 return await self.request(method, url, body, _retry=False)
-            # Still rejected with a fresh token: the login itself is no longer accepted.
-            raise BrevilleAuthError(f"{method} {_endpoint(url)} rejected after refreshing the login")
+            # Still rejected with a fresh token: the login, or just this request.
+            raise BrevilleUnauthorized(method, url, status, data)
         if status >= 400:
             raise BrevilleApiError(method, url, status, data)
         return data
@@ -547,7 +563,11 @@ class BrevilleClient:
         """Return {"appliances": [...], "ownedModels": [...]} for the account."""
         await self.id_token()
         url = f"{self._endpoints.user_api}/v2/user/{self._tokens.user_id}/appliances"
-        data = await self.request("GET", url) or {}
+        try:
+            data = await self.request("GET", url) or {}
+        except BrevilleUnauthorized as err:
+            # The account's own list, refused with a fresh login: the login is.
+            raise BrevilleAuthError(f"GET {_endpoint(url)} rejected after refreshing the login") from err
         if not isinstance(data, dict):
             raise BrevilleError("The appliance list came back in an unexpected format")
         appliances, owned = data.get("appliances"), data.get("ownedModels")
@@ -556,6 +576,21 @@ class BrevilleClient:
             if isinstance(appliances, list) else [],
             "ownedModels": owned if isinstance(owned, list) else [],
         }
+
+    async def login_rejected(self) -> bool:
+        """Whether the cloud refuses the login itself, as the account's appliance list says.
+
+        A refused command or websocket may be about that alone, or a passing
+        fault: only this decides that the user has to log in again. When the
+        cloud can't be asked, the login isn't taken to be refused.
+        """
+        try:
+            await self.get_appliances()
+        except BrevilleAuthError:
+            return True
+        except (BrevilleError, aiohttp.ClientError, TimeoutError):
+            return False
+        return False
 
     def appliance_url(self, serial: str, action: str) -> str:
         return f"{self._endpoints.control_api}/appliances/{serial}/{action}"
@@ -716,10 +751,10 @@ class ApplianceSocket:
                     )
                 break
             except aiohttp.WSServerHandshakeError as err:
-                if err.status == 401 and attempt == 1:
-                    continue
                 if err.status in (401, 403):
-                    raise BrevilleAuthError(f"Websocket rejected: {err.status}") from err
+                    if attempt == 1:  # try once more with a fresh login
+                        continue
+                    raise BrevilleWebsocketRejected(f"Websocket rejected: {err.status}") from err
                 raise BrevilleApiError("GET", url, err.status, err.message) from err
         self._last_activity = self._last_received = time.monotonic()
         self._keepalive = asyncio.create_task(self._keepalive_loop())

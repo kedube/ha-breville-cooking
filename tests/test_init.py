@@ -19,10 +19,21 @@ from homeassistant.helpers.json import ExtendedJSONEncoder
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import dt as dt_util
 from homeassistant.util.unit_system import US_CUSTOMARY_SYSTEM
-from pytest_homeassistant_custom_component.common import MockConfigEntry, async_fire_time_changed
+from homeassistant.core import State
+from pytest_homeassistant_custom_component.common import (
+    MockConfigEntry,
+    async_fire_time_changed,
+    mock_restore_cache_with_extra_data,
+)
 
 from custom_components.breville_cooking import async_remove_config_entry_device
-from custom_components.breville_cooking.api import BrevilleApiError, BrevilleAuthError, BrevilleError
+from custom_components.breville_cooking.api import (
+    BrevilleApiError,
+    BrevilleAuthError,
+    BrevilleError,
+    BrevilleUnauthorized,
+    BrevilleWebsocketRejected,
+)
 from custom_components.breville_cooking.appliance import MODEL_BSV600, MODELS, OVEN_MODES
 from custom_components.breville_cooking.const import CONF_ALLOW_UNTESTED_CONTROL, DOMAIN
 from custom_components.breville_cooking.diagnostics import (
@@ -610,8 +621,11 @@ async def test_start_cook_service_options(
 
     await call(hass, DOMAIN, "start_cook", "switch.kitchen_oven_cook", mode="broil", level="high")
     assert (cook_phase()["mode"], cook_phase()["level"]) == (OVEN_MODES["broil"].cms, 3)
+    # Stopped before the next start, which would otherwise wait for this cook to show up.
+    await call(hass, "switch", "turn_off", "switch.kitchen_oven_cook")
     await call(hass, DOMAIN, "start_cook", "switch.kitchen_oven_cook", mode="air_fry", convection="super")
     assert cook_phase()["convection"] == "super"
+    await call(hass, "switch", "turn_off", "switch.kitchen_oven_cook")
 
     with pytest.raises(ServiceValidationError) as err:
         await call(hass, DOMAIN, "start_cook", "switch.kitchen_oven_cook", mode="bake", level="high")
@@ -635,6 +649,7 @@ async def test_start_timer_automatically_switch(
         assert hass.states.get("switch.countertop_start_timer_automatically").state == state
         await call(hass, "switch", "turn_on", "switch.countertop_cook")
         assert client.load_manual_recipe.await_args.args[3][0]["defaultAutostart"] is expected
+        await call(hass, "switch", "turn_off", "switch.countertop_cook")
     await hass.config_entries.async_unload(entry.entry_id)
 
 
@@ -1011,4 +1026,313 @@ async def test_ready_only_for_a_moment_isnt_pressed(
         await asyncio.sleep(0.1)
         await _settle(hass)
     client.finish_wait.assert_not_awaited()
+    await hass.config_entries.async_unload(entry.entry_id)
+
+
+# -- audit fixes (2026-11-30) ----------------------------------------------------------------------
+
+
+def new_entry(hass: HomeAssistant) -> MockConfigEntry:
+    entry = MockConfigEntry(
+        domain=DOMAIN, unique_id="Salesforce|1", title="me@example.com",
+        data={"email": "me@example.com", "id_token": make_jwt(**PROFILE), "refresh_token": "r"},
+    )
+    entry.add_to_hass(hass)
+    return entry
+
+
+def reauth_flows(hass: HomeAssistant) -> list:
+    return [f for f in hass.config_entries.flow.async_progress() if f["context"]["source"] == "reauth"]
+
+
+async def test_an_error_during_a_cook_keeps_it_open(
+    hass: HomeAssistant, entry: MockConfigEntry, socket: FakeSocket, client: MagicMock
+) -> None:
+    """The cook is still open on the Joule: Cook stays on, to stop it, and nothing starts over it."""
+    await push(hass, socket, csj("ACTIVE", 3, timeRemaining=240))
+    await push(hass, socket, csj("ACTIVE", 3, timeRemaining=200, errorState=1, eventReason=3))
+    assert hass.states.get("sensor.countertop_status").state == "error"
+    assert hass.states.get("sensor.countertop_error").state == "low_water_level"
+    assert hass.states.get("switch.countertop_cook").state == STATE_ON
+    # Not under way: its settings can't be changed while the error lasts.
+    assert hass.states.get("binary_sensor.countertop_cooking").state == STATE_OFF
+
+    await call(hass, "switch", "turn_on", "switch.countertop_cook")
+    with pytest.raises(ServiceValidationError) as err:
+        await call(hass, DOMAIN, "start_cook", "switch.countertop_cook", temperature=60)
+    assert err.value.translation_key == "cook_running"
+    client.load_manual_recipe.assert_not_awaited()
+
+    await call(hass, "switch", "turn_off", "switch.countertop_cook")
+    client.stop_recipe.assert_awaited_once()
+
+    # An error with no cook open leaves Cook off.
+    await push(hass, socket, csj("ACTIVE", 0, errorState=1, eventReason=4))
+    assert hass.states.get("switch.countertop_cook").state == STATE_OFF
+    await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_a_second_start_waits_for_the_first_cook(
+    hass: HomeAssistant, entry: MockConfigEntry, socket: FakeSocket, client: MagicMock
+) -> None:
+    """Until the cook shows up, another start would replace it, so it's refused."""
+    await push(hass, socket, csj("IDLE", 0, setPoint=None, cookId=None))
+    await call(hass, "switch", "turn_on", "switch.countertop_cook")
+    # Turned on again before the Joule reports the cook: nothing more is sent.
+    await call(hass, "switch", "turn_on", "switch.countertop_cook")
+    with pytest.raises(ServiceValidationError) as err:
+        await call(hass, DOMAIN, "start_cook", "switch.countertop_cook", temperature=60)
+    assert err.value.translation_key == "cook_running"
+    assert client.load_manual_recipe.await_count == 1
+
+    # The cook shows up, then ends on the Joule: a new one can start.
+    await push(hass, socket, csj("ACTIVE", 1), csj("IDLE", 0, setPoint=None, cookId=None))
+    await call(hass, "switch", "turn_on", "switch.countertop_cook")
+    assert client.load_manual_recipe.await_count == 2
+
+    # Stopping lets go of a start that never showed up.
+    await call(hass, "switch", "turn_off", "switch.countertop_cook")
+    await call(hass, "switch", "turn_on", "switch.countertop_cook")
+    assert client.load_manual_recipe.await_count == 3
+
+    # So does a start that failed, and one that never showed up in time.
+    with patch("custom_components.breville_cooking.coordinator.START_PENDING_S", 0):
+        await call(hass, "switch", "turn_on", "switch.countertop_cook")
+    assert client.load_manual_recipe.await_count == 4
+    client.load_manual_recipe.side_effect = BrevilleApiError("POST", "u", 500, "oops")
+    with patch("custom_components.breville_cooking.coordinator.START_PENDING_S", 0):
+        with pytest.raises(HomeAssistantError):
+            await call(hass, "switch", "turn_on", "switch.countertop_cook")
+    client.load_manual_recipe.side_effect = None
+    await call(hass, "switch", "turn_on", "switch.countertop_cook")
+    assert client.load_manual_recipe.await_count == 6
+    await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_a_refused_command_isnt_taken_for_a_lost_login(
+    hass: HomeAssistant, entry: MockConfigEntry, socket: FakeSocket, client: MagicMock
+) -> None:
+    await push(hass, socket, csj("ACTIVE", 2))
+    client.finish_wait.side_effect = BrevilleUnauthorized("POST", "u/finish-wait", 401, {})
+    # The account's own list still works: the request failed, the login is fine.
+    with pytest.raises(HomeAssistantError) as err:
+        await call(hass, "button", "press", "button.countertop_continue")
+    assert err.value.translation_key == "request_failed"
+    assert reauth_flows(hass) == []
+    # Refused there too: the login has gone.
+    client.login_rejected.return_value = True
+    with pytest.raises(HomeAssistantError) as err:
+        await call(hass, "button", "press", "button.countertop_continue")
+    assert err.value.translation_key == "auth_expired"
+    await flush(hass)
+    assert len(reauth_flows(hass)) == 1
+    await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_websocket_refused_while_the_login_works(
+    hass: HomeAssistant, client: MagicMock, socket: FakeSocket, caplog: pytest.LogCaptureFixture
+) -> None:
+    """No new login is asked for while the REST API takes the login; it keeps trying, and says so once."""
+    socket.connect_error = BrevilleWebsocketRejected("Websocket rejected: 403")
+    entry = new_entry(hass)
+    with patch("custom_components.breville_cooking.coordinator.WS_RECONNECT_MIN", 0.01):
+        await hass.config_entries.async_setup(entry.entry_id)
+        for _ in range(10):
+            await asyncio.sleep(0.02)
+        await flush(hass)
+    assert reauth_flows(hass) == []
+    assert client.login_rejected.await_count >= 2
+    assert caplog.text.count("refused the live connection") == 1
+    assert hass.states.get("sensor.countertop_status").state == STATE_UNAVAILABLE
+    await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_websocket_refused_with_the_login_gone(
+    hass: HomeAssistant, client: MagicMock, socket: FakeSocket
+) -> None:
+    socket.connect_error = BrevilleWebsocketRejected("Websocket rejected: 403")
+    client.login_rejected.return_value = True
+    entry = new_entry(hass)
+    await hass.config_entries.async_setup(entry.entry_id)
+    await flush(hass)
+    assert len(reauth_flows(hass)) == 1
+    await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_websocket_backs_off_from_connections_that_drop_at_once(
+    hass: HomeAssistant, client: MagicMock, socket: FakeSocket
+) -> None:
+    """A connection the cloud drops as soon as it's made doesn't reset the backoff."""
+    delays: list[float] = []
+    clock = [1000.0]
+    real_sleep = asyncio.sleep
+
+    async def sleep(delay: float) -> None:
+        delays.append(delay)
+        await real_sleep(0)
+
+    fake_asyncio = MagicMock(sleep=sleep)
+    fake_time = MagicMock(monotonic=lambda: clock[0])
+    entry = new_entry(hass)
+    with (
+        patch("custom_components.breville_cooking.coordinator.asyncio", fake_asyncio),
+        patch("custom_components.breville_cooking.coordinator.time", fake_time),
+    ):
+        await hass.config_entries.async_setup(entry.entry_id)
+        await flush(hass)
+        await push(hass, socket, None)  # dropped at once
+        await push(hass, socket, None)  # and again
+        clock[0] += 120  # this one stays up a couple of minutes
+        await push(hass, socket, None)
+        await hass.config_entries.async_unload(entry.entry_id)
+    assert delays == [5.0, 9.0, 5.0]
+
+
+async def test_appliances_off_the_account_arent_listened_to(
+    hass: HomeAssistant, socket: FakeSocket, client: MagicMock
+) -> None:
+    entry = new_entry(hass)
+    with patch("custom_components.breville_cooking.coordinator.WS_RECONNECT_MIN", 0.01):
+        await hass.config_entries.async_setup(entry.entry_id)
+        coordinator = entry.runtime_data
+        await push(hass, socket, OVEN_IDLE)
+        client.get_appliances.return_value = {"appliances": [APPLIANCES["appliances"][0]]}
+        await coordinator.async_refresh()
+        socket.subscribed.clear()
+        await push(hass, socket, None)  # reconnects
+        for _ in range(20):
+            await asyncio.sleep(0.01)
+        await flush(hass)
+        assert socket.subscribed == [(JOULE, "CSJ100")]
+
+        # Back on the account: listened to again, without waiting for a reconnect.
+        client.get_appliances.return_value = APPLIANCES
+        await coordinator.async_refresh()
+        await flush(hass)
+        assert socket.subscribed[-1] == (OVEN, "BOV950")
+    await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_a_removed_appliance_starts_afresh(
+    hass: HomeAssistant, entry: MockConfigEntry, socket: FakeSocket, client: MagicMock
+) -> None:
+    coordinator = entry.runtime_data
+    await push(hass, socket, OVEN_IDLE)
+    client.get_appliances.return_value = {"appliances": [APPLIANCES["appliances"][0]]}
+    await coordinator.async_refresh()
+    assert await async_remove_config_entry_device(hass, entry, appliance_device(hass, OVEN))
+    assert coordinator._tracker.state(OVEN) == {}
+    await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_renamed_in_the_app(
+    hass: HomeAssistant, entry: MockConfigEntry, socket: FakeSocket, client: MagicMock
+) -> None:
+    renamed = dict(APPLIANCES["appliances"][0], name="Sous Vide")
+    client.get_appliances.return_value = {"appliances": [renamed, *APPLIANCES["appliances"][1:]]}
+    await entry.runtime_data.async_refresh()
+    await flush(hass)
+    assert appliance_device(hass, JOULE).name == "Sous Vide"
+    await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_a_running_cook_keeps_some_time(hass: HomeAssistant, client: MagicMock) -> None:
+    """The Joule Turbo's running cook can be changed, but not to no time at all, which nobody has tried."""
+    entry = await setup_turbo(hass, client)
+    socket = client.websocket.return_value
+    await push(hass, socket, TURBO_IDLE, TURBO_COOKING)
+    with pytest.raises(ServiceValidationError) as err:
+        await call(hass, "number", "set_value", "number.turbo_cook_time", value=0)
+    assert err.value.translation_key == "duration_out_of_range"
+    assert err.value.translation_placeholders == {"min": "1", "max": "5760"}
+    client.update_cook.assert_not_awaited()
+    await call(hass, "number", "set_value", "number.turbo_cook_time", value=20)
+    assert client.update_cook.await_args.args[2] == [{"name": "cookTime", "value": 1200}]
+    await hass.config_entries.async_unload(entry.entry_id)
+
+
+@pytest.mark.parametrize(
+    ("language", "country", "locale"),
+    [("en", None, "en-US"), ("de", None, "de"), ("de", "AT", "de-AT"), ("zh-Hans", "CN", "zh-Hans")],
+)
+async def test_cook_locale(
+    hass: HomeAssistant, client: MagicMock, socket: FakeSocket,
+    language: str, country: str | None, locale: str,
+) -> None:
+    await hass.config.async_update(language=language, country=country)
+    entry = new_entry(hass)
+    await hass.config_entries.async_setup(entry.entry_id)
+    await push(hass, socket, csj("IDLE", 0, setPoint=None, cookId=None))
+    coordinator = entry.runtime_data
+    # Entity ids are in Home Assistant's language, so straight to the coordinator.
+    await coordinator.async_start_cook(coordinator.appliances[JOULE])
+    assert client.load_manual_recipe.await_args.kwargs["locale"] == locale
+    await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_restart_during_a_cook_keeps_the_next_cooks_settings(
+    hass: HomeAssistant, client: MagicMock, socket: FakeSocket
+) -> None:
+    """What's saved is the next cook's settings, not the running cook's values showing then."""
+    entry = new_entry(hass)
+    await hass.config_entries.async_setup(entry.entry_id)
+    await push(hass, socket, OVEN_IDLE)
+    await call(hass, "select", "select_option", "select.kitchen_oven_mode", option="roast")
+    await call(hass, "number", "set_value", "number.kitchen_oven_target_temperature", value=200)
+    await call(hass, "number", "set_value", "number.kitchen_oven_cook_time", value=45)
+    # The oven bakes at 350 °F for 20 minutes, started elsewhere.
+    await push(hass, socket, real_oven(20, timers=[{"id": 0, "state": 1, "down_from_n": 1200, "now": 1200}]))
+    assert hass.states.get("select.kitchen_oven_mode").state == "bake"
+    assert hass.states.get("number.kitchen_oven_cook_time").state == "20"
+    saved = {
+        entity.entity_id: entity.extra_restore_state_data.as_dict()
+        for entity in hass.data["entity_components"]["number"].entities
+        if entity.entity_id.startswith("number.kitchen_oven")
+    }
+    saved |= {
+        entity.entity_id: entity.extra_restore_state_data.as_dict()
+        for entity in hass.data["entity_components"]["select"].entities
+        if entity.entity_id == "select.kitchen_oven_mode"
+    }
+    assert saved["number.kitchen_oven_target_temperature"]["native_value"] == 200
+    assert saved["number.kitchen_oven_cook_time"]["native_value"] == 45
+    assert saved["select.kitchen_oven_mode"] == {"option": "roast"}
+    await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_settings_restored(
+    hass: HomeAssistant, client: MagicMock, socket: FakeSocket
+) -> None:
+    def number(value: float) -> dict:
+        return {"native_max_value": 250.0, "native_min_value": 50.0, "native_step": 5.0,
+                "native_unit_of_measurement": "°C", "native_value": value}
+
+    mock_restore_cache_with_extra_data(hass, [
+        # The state showed the running cook's; the next cook's was kept beside it.
+        (State("select.kitchen_oven_mode", "bake"), {"option": "broil"}),
+        (State("select.kitchen_oven_level", "unknown"), {"option": "low"}),
+        (State("number.kitchen_oven_cook_time", "20"), number(8)),
+        # Saved before the next cook's option was kept: the state it showed.
+        (State("select.kitchen_oven_convection", "off"), None),
+    ])
+    entry = new_entry(hass)
+    await hass.config_entries.async_setup(entry.entry_id)
+    settings = entry.runtime_data.appliances[OVEN].settings
+    assert (settings.mode, settings.level, settings.duration_s, settings.convection) == ("broil", 1, 480, "off")
+    await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_oven_temperature_steps_in_fahrenheit(
+    hass: HomeAssistant, client: MagicMock, socket: FakeSocket
+) -> None:
+    """Whole degrees from the lowest one, which is whole for bake but not for proof."""
+    hass.config.units = US_CUSTOMARY_SYSTEM
+    entry = new_entry(hass)
+    await hass.config_entries.async_setup(entry.entry_id)
+    await push(hass, socket, OVEN_IDLE)
+    attributes = hass.states.get("number.kitchen_oven_target_temperature").attributes
+    assert (attributes["min"], attributes["step"]) == (122, 1)
+    await call(hass, "select", "select_option", "select.kitchen_oven_mode", option="proof")
+    attributes = hass.states.get("number.kitchen_oven_target_temperature").attributes
+    assert (attributes["min"], attributes["step"]) == (80.6, 0.1)
     await hass.config_entries.async_unload(entry.entry_id)

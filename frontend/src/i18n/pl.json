@@ -6,6 +6,7 @@
   "overview.loading": "Wczytywanie urządzeń…",
   "overview.error_title": "Nie udało się wczytać urządzeń",
   "overview.retry": "Spróbuj ponownie",
+  "overview.updates_stopped": "Aktualizacje na żywo zostały wstrzymane.",
   "overview.empty_title": "Nie ma jeszcze urządzeń",
   "overview.empty_text": "Urządzenia pojawią się tutaj, gdy doda je integracja Breville+ Cooking. Dodaj konto lub włącz w jej opcjach panel na pasku bocznym.",
   "overview.empty_text_user": "Urządzenia pojawią się tutaj, gdy administrator doda je do integracji Breville+ Cooking.",

@@ -11,7 +11,6 @@ from typing import Any
 
 from .appliance import (
     MODEL_BOV950,
-    MODELS,
     OVEN_MODES,
     TASK_ENGINE_MODES,
     BroilLevel,
@@ -85,10 +84,6 @@ def detect_finish(model: str, item_number: str | None, serial: str | None) -> st
     if serial and (match := SERIAL.match(serial.strip())):
         return SERIAL_FINISHES.get(match.group(1).upper(), FINISH_BRUSHED_STAINLESS)
     return FINISH_BRUSHED_STAINLESS
-
-
-def kind_of(model: str) -> str:
-    return MODELS[model].kind.value
 
 
 def _mode(option: str) -> dict[str, Any]:

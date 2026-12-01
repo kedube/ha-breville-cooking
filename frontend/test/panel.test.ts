@@ -257,3 +257,100 @@ describe("the setpoint", () => {
     expect(shown()).toBe("320°F");
   });
 });
+
+describe("audit fixes", () => {
+  it("brings the button back when the question it asked goes away", async () => {
+    await import("../src/controls/action");
+    const action = document.createElement("bc-action") as HTMLElement & { control: Control; updateComplete: Promise<unknown> };
+    const stop: Control = {
+      kind: "action",
+      id: "stop",
+      label: "Cook",
+      action: { type: "switch_off", entity_id: "switch.turbo_cook" },
+      confirm: "Stop the cook?",
+      button: "Stop",
+      tone: "danger",
+    };
+    action.control = stop;
+    document.body.append(action);
+    await settle(action);
+    action.shadowRoot!.querySelector<HTMLButtonElement>(".row .bc-button")!.click();
+    await settle(action);
+    expect(action.shadowRoot!.querySelector(".ask")).not.toBeNull();
+    // The cook ends while the question is open: Stop becomes Finish, which asks nothing.
+    action.control = { ...stop, confirm: null, button: "Finish", tone: "primary" };
+    await settle(action);
+    expect(action.shadowRoot!.querySelector(".ask")).toBeNull();
+    const button = action.shadowRoot!.querySelector<HTMLButtonElement>(".row .bc-button")!;
+    expect(button.disabled).toBe(false);
+    const values: unknown[] = [];
+    action.addEventListener("bc-value", () => values.push("pressed"));
+    button.click();
+    expect(values).toEqual(["pressed"]);
+  });
+
+  it("leaves a custom cook time alone while the time left moves on", async () => {
+    await import("../src/controls/duration");
+    const duration = document.createElement("bc-duration") as HTMLElement & { control: Control };
+    const control: Control = {
+      kind: "duration",
+      id: "cook_time",
+      label: "Cook time",
+      action: { type: "number", entity_id: "number.turbo_cook_time" },
+      value: 47,
+      min: 0,
+      max: 5760,
+      presets: [0, 30, 60],
+    };
+    duration.control = control;
+    document.body.append(duration);
+    await settle(duration);
+    const chips = duration.shadowRoot!.querySelectorAll<HTMLButtonElement>(".chips .bc-button");
+    const custom = chips[chips.length - 1];
+    custom.click();
+    await settle(duration);
+    const minutes = () => duration.shadowRoot!.querySelector<HTMLInputElement>("input[name=minutes]")!;
+    expect(minutes().value).toBe("47");
+    minutes().value = "15"; // typing
+    duration.control = { ...control, value: 46 }; // a minute has gone
+    await settle(duration);
+    expect(minutes().value).toBe("15");
+  });
+
+  it("keeps Start busy until the cook shows up", async () => {
+    const { panel, hass } = await mount(["joule-idle"]);
+    const start = () => find<HTMLElement & { pending: boolean }>(panel, '.control[data-control="start"] bc-action');
+    start()!.dispatchEvent(new CustomEvent("bc-value", { detail: { value: undefined }, bubbles: true, composed: true }));
+    await settle(panel);
+    expect(hass.calls.filter((call) => call.kind === "service")).toEqual([
+      { kind: "service", data: { domain: "switch", service: "turn_on", entity_id: "switch.countertop_cook" } },
+    ]);
+    // The call has returned, but the Joule hasn't reported the cook yet.
+    expect(start()!.pending).toBe(true);
+    (panel as unknown as { hass: FakeHass }).hass = hass.withStates({ "switch.countertop_cook": { state: "on" } });
+    await settle(panel);
+    expect(start()).toBeUndefined(); // Stop now
+    expect(find<HTMLElement & { pending: boolean }>(panel, '.control[data-control="stop"] bc-action')!.pending).toBe(false);
+  });
+
+  it("says when live updates stop after the appliances have loaded", async () => {
+    const { panel, hass } = await mount(["joule-cooking"]);
+    expect(panel.shadowRoot!.querySelector(".stale")).toBeNull();
+    const failing = {
+      ...hass,
+      connection: {
+        async subscribeMessage() {
+          throw { code: "unknown_command", message: "Unknown command." };
+        },
+      },
+    };
+    (panel as unknown as { hass: unknown }).hass = failing;
+    await settle(panel);
+    const banner = panel.shadowRoot!.querySelector(".stale");
+    expect(banner?.getAttribute("role")).toBe("alert");
+    expect(banner?.textContent).toMatch(/Live updates have stopped\.\s+Unknown command\./);
+    // Still showing the appliance, and a way to try again.
+    expect(find(panel, "bc-appliance-view")).toBeDefined();
+    expect(banner?.querySelector("button")?.textContent?.trim()).toBe("Try again");
+  });
+});

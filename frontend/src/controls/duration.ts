@@ -10,10 +10,22 @@ export class BcDuration extends ControlElement<Duration> {
   static override properties = { custom: { state: true } };
 
   declare custom: boolean;
+  /**
+   * The minutes the custom fields start from, taken when they open. A Joule Turbo's running cook
+   * shows its time left, which drops every minute: bound to that, the fields would be reset under
+   * the user's typing.
+   */
+  private customStart: number | null = null;
 
   constructor() {
     super();
     this.custom = false;
+  }
+
+  private toggleCustom(): void {
+    if (this.disabled) return;
+    this.custom = !this.custom;
+    if (this.custom) this.customStart = this.value();
   }
 
   private value(): number | null {
@@ -60,8 +72,9 @@ export class BcDuration extends ControlElement<Duration> {
     const custom = value !== null && !presets.includes(value);
     const disabled = this.disabled;
     const describedBy = this.describedBy();
-    const hours = value === null ? "" : String(Math.floor(value / 60));
-    const minutes = value === null ? "" : String(value % 60);
+    const start = this.customStart;
+    const hours = start === null ? "" : String(Math.floor(start / 60));
+    const minutes = start === null ? "" : String(start % 60);
     return this.frame(
       html`<div class="chips" role="group" aria-labelledby="label">
           ${presets.map(
@@ -83,9 +96,7 @@ export class BcDuration extends ControlElement<Duration> {
             aria-expanded=${this.custom && !disabled ? "true" : "false"}
             aria-disabled=${this.locked}
             aria-describedby=${describedBy}
-            @click=${() => {
-              if (!this.disabled) this.custom = !this.custom;
-            }}
+            @click=${() => this.toggleCustom()}
           >
             ${this.t("ctl.custom")}
           </button>

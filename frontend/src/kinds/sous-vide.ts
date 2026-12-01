@@ -27,8 +27,9 @@ import {
   section,
   spokenDuration,
   switchToggle,
+  temperatureOf,
+  temperatureUnit,
   timeLeft,
-  unitOf,
 } from "./common";
 import { cookSection, detailsSection, errorText, pillFor } from "./shared";
 import type { ApplianceContext, Control, InfoRow, KindModel, Section } from "./types";
@@ -36,12 +37,15 @@ import type { ApplianceContext, Control, InfoRow, KindModel, Section } from "./t
 // Cook time presets, in minutes; 0 holds the temperature until the cook is stopped.
 const COOK_TIMES = [0, 30, 60, 90, 120, 240];
 
+/**
+ * The water and target temperatures, both in the user's unit: the target's number entity always
+ * is, while the temperature sensor may have been given its own display unit.
+ */
 function temperatures(ctx: ApplianceContext) {
-  const unit = unitOf(ctx.hass, ctx.state("current_temperature", "sensor"));
   return {
-    current: numberOf(ctx, "current_temperature", "sensor"),
+    current: temperatureOf(ctx, "current_temperature", "sensor"),
     target: numberOf(ctx, "target_temperature", "number"),
-    unit,
+    unit: temperatureUnit(ctx.hass),
   };
 }
 

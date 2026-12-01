@@ -6,6 +6,7 @@
   "overview.loading": "Läser in apparater…",
   "overview.error_title": "Det gick inte att läsa in apparaterna",
   "overview.retry": "Försök igen",
+  "overview.updates_stopped": "Liveuppdateringarna har stoppats.",
   "overview.empty_title": "Inga apparater än",
   "overview.empty_text": "Apparaterna visas här när integrationen Breville+ Cooking har lagt till dem. Lägg till ett konto, eller slå på sidofältspanelen i integrationens alternativ.",
   "overview.empty_text_user": "Apparaterna visas här när en administratör har lagt till dem i integrationen Breville+ Cooking.",

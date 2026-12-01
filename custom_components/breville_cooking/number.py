@@ -8,10 +8,16 @@ from __future__ import annotations
 
 from dataclasses import replace
 
-from homeassistant.components.number import NumberDeviceClass, NumberMode, RestoreNumber
+from homeassistant.components.number import (
+    NumberDeviceClass,
+    NumberExtraStoredData,
+    NumberMode,
+    RestoreNumber,
+)
 from homeassistant.const import UnitOfTemperature, UnitOfTime
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
+from homeassistant.util.unit_conversion import TemperatureConverter
 
 from . import BrevilleConfigEntry
 from .appliance import (
@@ -71,6 +77,17 @@ class BrevilleSettingNumber(BrevilleEntity, RestoreNumber):
         # Other entities' limits and options depend on the settings.
         self.coordinator.async_update_listeners()
 
+    @property
+    def setting(self) -> float | None:
+        """The next cook's value, which shows while no cook is under way."""
+        raise NotImplementedError
+
+    @property
+    def extra_restore_state_data(self) -> NumberExtraStoredData:
+        # The next cook's setting, not the running cook's value showing now, so
+        # a restart during a cook doesn't make it the next cook's.
+        return replace(super().extra_restore_state_data, native_value=self.setting)
+
 
 class TargetTemperatureNumber(BrevilleSettingNumber):
     _attr_device_class = NumberDeviceClass.TEMPERATURE
@@ -95,13 +112,27 @@ class TargetTemperatureNumber(BrevilleSettingNumber):
     @property
     def native_step(self) -> float:
         mode = self.oven_mode
-        return float(mode.round_to) if mode else 0.1
+        if mode is None:
+            return 0.1
+        if self.unit_of_measurement == UnitOfTemperature.FAHRENHEIT:
+            # Home Assistant takes the step in the unit it shows, counting from
+            # the lowest temperature: 5 from bake's 122 °F would miss 350 °F.
+            # Whole degrees, or tenths from a lowest one that isn't whole.
+            low = TemperatureConverter.convert(
+                self.native_min_value, UnitOfTemperature.CELSIUS, UnitOfTemperature.FAHRENHEIT
+            )
+            return 1.0 if abs(low - round(low)) < 1e-6 else 0.1
+        return float(mode.round_to)
 
     @property
     def native_value(self) -> float | None:
         status = self.appliance.status
         if status.active and status.target_temp_c is not None:
             return status.target_temp_c
+        return self.setting
+
+    @property
+    def setting(self) -> float | None:
         return self.appliance.settings.temperature_c
 
     async def async_set_native_value(self, value: float) -> None:
@@ -152,7 +183,11 @@ class CookTimeNumber(BrevilleSettingNumber):
             # Sous vide without a timer holds until stopped. An oven always
             # has one, but doesn't report it until preheating is done.
             return None if appliance.model == MODEL_BOV950 else 0
-        return round((appliance.settings.duration_s or 0) / 60)
+        return self.setting
+
+    @property
+    def setting(self) -> float | None:
+        return round((self.appliance.settings.duration_s or 0) / 60)
 
     async def async_set_native_value(self, value: float) -> None:
         appliance = self.appliance

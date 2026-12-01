@@ -1,4 +1,5 @@
 import type { HomeAssistant } from "../hass";
+import { inUserUnit } from "../kinds/common";
 import type { PanelAppliance } from "../types";
 
 /** One state change from Home Assistant's history; `at` is in ms since the epoch. */
@@ -85,13 +86,23 @@ export function latestCook(changes: readonly Change[], now: number): CookWindow 
 }
 
 /** Numeric readings, leaving out states that aren't numbers. */
-export function points(changes: readonly Change[]): Point[] {
+/** The readings among the changes, each passed through `convert`, such as to the user's unit. */
+export function points(changes: readonly Change[], convert: (value: number) => number = (value) => value): Point[] {
   const out: Point[] = [];
   for (const change of changes) {
     const value = Number.parseFloat(change.state);
-    if (Number.isFinite(value) && !GAPS.has(change.state)) out.push({ at: change.at, value });
+    if (Number.isFinite(value) && !GAPS.has(change.state)) out.push({ at: change.at, value: convert(value) });
   }
   return out;
+}
+
+/**
+ * The temperature sensor's readings in the user's unit, as the target's are: the sensor may show
+ * its own. Its history is taken to be in the unit it shows now.
+ */
+function inUserUnitOf(hass: HomeAssistant, entityId: string): (value: number) => number {
+  const unit = hass.states[entityId]?.attributes?.unit_of_measurement;
+  return (value) => inUserUnit(hass, value, unit);
 }
 
 /** At most `kept` points, thinned evenly; the first and last always stay. */
@@ -173,7 +184,8 @@ export class CookHistory {
       const state = id ? hass.states[id] : undefined;
       if (!id || !state || entry.seen[id] === state) continue;
       entry.seen[id] = state;
-      const value = Number.parseFloat(state.state);
+      const read = Number.parseFloat(state.state);
+      const value = key === "current_temperature" ? inUserUnitOf(hass, id)(read) : read;
       const at = toMs(state.last_updated);
       if (!Number.isFinite(value) || at === null) continue;
       const last = list[list.length - 1];
@@ -205,7 +217,7 @@ export class CookHistory {
         const ids = [current, target].filter((id): id is string => Boolean(id));
         const rows = ids.length ? await history(hass, ids, from, window.end ?? undefined, true) : {};
         if (this.entries.get(appliance.device_id) !== entry) return;
-        entry.current = current ? points(parseRows(rows[current])) : [];
+        entry.current = current ? points(parseRows(rows[current]), inUserUnitOf(hass, current)) : [];
         entry.target = target ? points(parseRows(rows[target])) : [];
       }
       entry.status = "ready";

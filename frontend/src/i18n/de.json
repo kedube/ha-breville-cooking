@@ -6,6 +6,7 @@
   "overview.loading": "Geräte werden geladen…",
   "overview.error_title": "Geräte konnten nicht geladen werden",
   "overview.retry": "Erneut versuchen",
+  "overview.updates_stopped": "Live-Updates wurden angehalten.",
   "overview.empty_title": "Noch keine Geräte",
   "overview.empty_text": "Geräte erscheinen hier, sobald die Integration Breville+ Cooking sie hinzugefügt hat. Füge ein Konto hinzu oder schalte in ihren Optionen das Panel in der Seitenleiste ein.",
   "overview.empty_text_user": "Geräte erscheinen hier, sobald ein Administrator sie zur Integration Breville+ Cooking hinzugefügt hat.",

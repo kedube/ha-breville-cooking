@@ -1,4 +1,4 @@
-import { html, nothing } from "lit";
+import { html, nothing, type PropertyValues } from "lit";
 import { partStyles, renderConfirmBar } from "../card/parts";
 import type { Control } from "../kinds/types";
 import { ControlElement, defineOnce } from "./base";
@@ -18,6 +18,13 @@ export class BcAction extends ControlElement<Action> {
   constructor() {
     super();
     this.asking = false;
+  }
+
+  protected override willUpdate(changed: PropertyValues<this>): void {
+    super.willUpdate(changed);
+    // The action can change under an open question: Stop becomes Finish, which asks nothing,
+    // when the cook ends meanwhile. The question goes, and the button comes back with it.
+    if (this.asking && !this.control?.confirm) this.asking = false;
   }
 
   private async press(): Promise<void> {

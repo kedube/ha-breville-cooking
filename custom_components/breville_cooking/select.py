@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+from typing import Any
+
 from homeassistant.components.select import SelectEntity
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
-from homeassistant.helpers.restore_state import RestoreEntity
+from homeassistant.helpers.restore_state import ExtraStoredData, RestoreEntity
 
 from . import BrevilleConfigEntry
 from .appliance import (
@@ -23,6 +26,16 @@ from .const import DOMAIN
 from .entity import BrevilleEntity, async_add_appliance_entities
 
 PARALLEL_UPDATES = 0
+
+
+@dataclass
+class SettingStoredData(ExtraStoredData):
+    """The next cook's option, kept through a restart."""
+
+    option: str | None
+
+    def as_dict(self) -> dict[str, Any]:
+        return {"option": self.option}
 
 LEVEL_OPTIONS = {
     OvenModeType.BROIL: {"low": BroilLevel.LOW, "medium": BroilLevel.MEDIUM, "high": BroilLevel.HIGH},
@@ -68,11 +81,28 @@ class OvenSettingSelect(BrevilleEntity, SelectEntity, RestoreEntity):
     def _changed(self) -> None:
         self.coordinator.async_update_listeners()
 
+    @property
+    def setting(self) -> str | None:
+        """The next cook's option, which shows while no cook is under way."""
+        raise NotImplementedError
+
+    @property
+    def extra_restore_state_data(self) -> SettingStoredData:
+        # The state shows the running cook's option during a cook: the next
+        # cook's is kept as well, for a restart during a cook not to make the
+        # running cook's the next one's.
+        return SettingStoredData(self.setting)
+
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
-        last = await self.async_get_last_state()
-        if last and last.state in self.options:
-            self._restore(last.state)
+        extra = await self.async_get_last_extra_data()
+        if extra is not None:
+            option = extra.as_dict().get("option")
+        else:  # saved before the next cook's option was kept
+            last = await self.async_get_last_state()
+            option = last.state if last else None
+        if isinstance(option, str) and option in self.options:
+            self._restore(option)
 
     def _restore(self, option: str) -> None:
         raise NotImplementedError
@@ -88,6 +118,10 @@ class OvenModeSelect(OvenSettingSelect):
             # Keeping warm after a cook, the cook's own mode.
             mode = status.cook_mode or status.mode
             return mode if mode in OVEN_MODES else None
+        return self.setting
+
+    @property
+    def setting(self) -> str | None:
         return self.appliance.settings.mode
 
     async def async_select_option(self, option: str) -> None:
@@ -115,6 +149,10 @@ class ConvectionSelect(OvenSettingSelect):
         status = self.appliance.status
         if status.active:
             return status.convection
+        return self.setting
+
+    @property
+    def setting(self) -> str | None:
         return self.appliance.settings.convection
 
     async def async_select_option(self, option: str) -> None:
@@ -149,11 +187,20 @@ class LevelSelect(OvenSettingSelect):
         level = status.level if status.active and status.level else self.appliance.settings.level
         return next((name for name, value in self._levels.items() if value == level), None)
 
+    @property
+    def setting(self) -> str | None:
+        # By the next cook's mode: a running cook's may have other levels.
+        settings = self.appliance.settings
+        mode = OVEN_MODES.get(settings.mode or "")
+        levels = LEVEL_OPTIONS.get(mode.type, {}) if mode else {}
+        return next((name for name, value in levels.items() if value == settings.level), None)
+
     async def async_select_option(self, option: str) -> None:
         self._ensure_idle()
         self.appliance.settings.level = int(self._levels[option])
         self._changed()
 
     def _restore(self, option: str) -> None:
+        # The mode was restored first: entities are added in order.
         if option in self._levels:
             self.appliance.settings.level = int(self._levels[option])

@@ -6,6 +6,7 @@
   "overview.loading": "Cargando aparatos…",
   "overview.error_title": "No se han podido cargar los aparatos",
   "overview.retry": "Reintentar",
+  "overview.updates_stopped": "Las actualizaciones en directo se han detenido.",
   "overview.empty_title": "Aún no hay aparatos",
   "overview.empty_text": "Los aparatos aparecerán aquí en cuanto la integración Breville+ Cooking los añada. Añade una cuenta o activa el panel de la barra lateral en sus opciones.",
   "overview.empty_text_user": "Los aparatos aparecerán aquí en cuanto un administrador los añada a la integración Breville+ Cooking.",
