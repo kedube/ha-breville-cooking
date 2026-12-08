@@ -251,7 +251,9 @@ per-appliance updates. One appliance looks like this:
     Assistant has seen preheating start, it's the further along of that and
     the time out of 5 minutes.
   - **Joule and Joule Turbo:** `current / target`, capped at 100.
-  - It has a value while preheating, and is unknown otherwise.
+  - It's 0 with no cook open, and 100 for the rest of a cook once Home
+    Assistant has seen its preheat end. It's unknown during a cook it didn't
+    see preheat.
 - **Translations and icons:** the names go in `strings.json` and the 8
   translations, and the icons in `icons.json`.
 

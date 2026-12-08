@@ -295,7 +295,7 @@
     },
     "sensor.kitchen_oven_preheat": {
       "entity_id": "sensor.kitchen_oven_preheat",
-      "state": "unknown",
+      "state": "0",
       "attributes": {
         "unit_of_measurement": "%",
         "friendly_name": "Kitchen Oven Preheat"

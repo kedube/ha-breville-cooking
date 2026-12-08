@@ -336,7 +336,9 @@ class ApplianceStatus:
     # The cook ended and the appliance turned its heater off; the cook stays
     # open on the appliance until it's stopped.
     finished: bool = False
-    # How far preheating has got, in percent; None unless preheating.
+    # How far preheating has got, in percent: 0 with no cook open, and 100 for
+    # the rest of a cook once its preheat has ended. None offline, and during a
+    # cook Home Assistant didn't see preheat.
     preheat_pct: int | None = None
     # When an oven was seen to start preheating; None when preheating was
     # already under way at the first report Home Assistant saw.
@@ -461,8 +463,32 @@ def parse_status(
     """The appliance's status from its state; `previous` is the status of the report before."""
     now = now or datetime.now(UTC)
     if model == MODEL_CSJ100:
-        return _parse_csj(state, now, previous)
-    return _parse_task_engine(model, state, now, previous)
+        status = _parse_csj(state, now, previous)
+    else:
+        status = _parse_task_engine(model, state, now, previous)
+    status.preheat_pct = _preheat_shown(status, previous)
+    return status
+
+
+def _preheat_shown(status: ApplianceStatus, previous: ApplianceStatus | None) -> int | None:
+    """The Preheat sensor's value: 0 with no cook open, the progress while
+    preheating, and 100 for the rest of a cook once Home Assistant has seen its
+    preheat end. Unknown during a cook it didn't see preheat: one that skips
+    it, or that was past it at the first report."""
+    if status.state is CookState.PREHEATING:
+        return status.preheat_pct
+    if not status.cooking:
+        return 0 if status.online else None
+    if previous is None or not previous.cooking or previous.cook_id != status.cook_id:
+        # A cook Home Assistant hasn't seen before. Waiting for Start, it
+        # hasn't preheated yet.
+        return 0 if status.state is CookState.WAITING_FOR_BUTTON else None
+    if status.state in (CookState.WAITING_FOR_BUTTON, CookState.ERROR):
+        # Neither ends a preheat: Preheat holds where it got to.
+        return previous.preheat_pct
+    if previous.state is CookState.PREHEATING or previous.preheat_pct == 100:
+        return 100
+    return None
 
 
 # Joule program steps of an open cook, including one that has hit an error.

@@ -6,6 +6,11 @@ in `custom_components/breville_cooking/manifest.json`. Add entries under
 version's, and publishes it as the release notes' Highlights.
 
 ## Unreleased
+- **Preheat shows 0% with no cook running, and 100% once preheating is done.**
+  It was unknown whenever the appliance wasn't preheating, so once a cook
+  reached temperature it looked like something was wrong. It's now unknown
+  only during a cook Home Assistant didn't see preheat, such as a broil or a
+  cook already under way when Home Assistant started.
 
 ## 0.17 — 2026-12-01
 - **A Joule cook without a timer shows "Until stopped".** Time remaining was 0,

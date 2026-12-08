@@ -461,23 +461,28 @@ class TestRealTurbo:
     def test_a_cook(self) -> None:
         idle = parse_status(MODEL_BSV600, REAL_TURBO_IDLE, NOW)
         assert (idle.state, idle.firmware, idle.current_temp_c) == (CookState.IDLE, "1.9.23", 21.6)
+        assert idle.preheat_pct == 0
 
         preheating = parse_status(MODEL_BSV600, REAL_TURBO_PREHEATING, NOW, previous=idle)
         assert (preheating.state, preheating.target_temp_c) == (CookState.PREHEATING, 35)
         assert (preheating.cook_time_s, preheating.time_remaining_s) == (900, None)
-        assert preheating.cook_id == "cook-3"
+        assert (preheating.cook_id, preheating.preheat_pct) == ("cook-3", 95)
 
         ready = parse_status(MODEL_BSV600, REAL_TURBO_READY, NOW, previous=preheating)
-        assert ready.state is CookState.READY
+        assert (ready.state, ready.preheat_pct) == (CookState.READY, 100)
 
         cooking = parse_status(MODEL_BSV600, REAL_TURBO_COOKING, NOW, previous=ready)
         assert (cooking.state, cooking.time_remaining_s) == (CookState.COOKING, 840)
         assert cooking.timer_end == NOW + timedelta(seconds=840)
+        assert cooking.preheat_pct == 100
 
         done = parse_status(MODEL_BSV600, REAL_TURBO_DONE, NOW + timedelta(seconds=841), previous=cooking)
         assert done.state is CookState.DONE
         # It goes on holding the water at temperature until the cook is stopped.
         assert (done.finished, done.active, done.time_remaining_s) == (False, True, None)
+        assert done.preheat_pct == 100
+        stopped = parse_status(MODEL_BSV600, REAL_TURBO_IDLE, NOW, previous=done)
+        assert stopped.preheat_pct == 0
 
 
 class TestTaskEngine:
@@ -792,8 +797,12 @@ class TestPreheat:
     def test_joule(self) -> None:
         status = parse_status(MODEL_CSJ100, csj_point(1, "ACTIVE", 1, 0, bathTemp=42)["data"])
         assert (status.state, status.preheat_pct) == (CookState.PREHEATING, 75)
-        cooking = parse_status(MODEL_CSJ100, csj_point(1, "ACTIVE", 3, 60)["data"])
-        assert cooking.preheat_pct is None
+        cooking = parse_status(MODEL_CSJ100, csj_point(2, "ACTIVE", 3, 60)["data"], previous=status)
+        assert (cooking.state, cooking.preheat_pct) == (CookState.COOKING, 100)
+        done = parse_status(MODEL_CSJ100, csj_point(3, "ACTIVE", 4, 0)["data"], previous=cooking)
+        assert (done.state, done.preheat_pct) == (CookState.DONE, 100)
+        idle = parse_status(MODEL_CSJ100, csj_point(4, "IDLE", 0, 0)["data"], previous=done)
+        assert (idle.state, idle.preheat_pct) == (CookState.IDLE, 0)
 
     def test_oven_counts_toward_a_little_below_its_sensor_target(self) -> None:
         # At 150 °C and below, 90% of the sensor target: 39 of 79.2.
@@ -806,12 +815,51 @@ class TestPreheat:
         done = {**REAL_OVEN_PREHEATING, "heater": {"state": 1, "temp_sp_m": 161, "cur_temp": 158}}
         assert parse_status(MODEL_BOV950, done).preheat_pct == 100
 
-    def test_only_while_preheating(self) -> None:
+    def test_none_for_a_cook_not_seen_preheating(self) -> None:
+        """A cook that skips preheating, or was past it when Home Assistant first saw it,
+        claims no preheat."""
         heating = {**REAL_OVEN_PREHEATING, "heater": {**REAL_OVEN_PREHEATING["heater"], "state": 2}}
         status = parse_status(MODEL_BOV950, heating)
         assert (status.state, status.preheat_pct, status.sensor_target_c) == (CookState.COOKING, None, 88)
+        # Nor does a later report of it.
+        again = parse_status(MODEL_BOV950, heating, previous=status)
+        assert again.preheat_pct is None
         idle = parse_status(MODEL_BOV950, REAL_OVEN_IDLE)
-        assert (idle.preheat_pct, idle.sensor_target_c) == (None, None)
+        assert (idle.preheat_pct, idle.sensor_target_c) == (0, None)
+        # A new cook isn't the last one's.
+        other = parse_status(MODEL_BOV950, {**heating, "cookUUID": "another"}, previous=status)
+        assert other.preheat_pct is None
+        offline = parse_status(MODEL_BOV950, {"state": "offline"}, previous=idle)
+        assert offline.preheat_pct is None
+
+    def test_zero_while_waiting_for_start(self) -> None:
+        waiting = parse_status(MODEL_BOV950, REAL_OVEN_WAITING, NOW)
+        assert (waiting.state, waiting.preheat_pct) == (CookState.WAITING_FOR_BUTTON, 0)
+        preheating = parse_status(MODEL_BOV950, REAL_OVEN_PREHEATING, NOW, previous=waiting)
+        assert preheating.preheat_pct == 49
+
+    def test_full_for_the_rest_of_the_cook_once_preheated(self) -> None:
+        preheating = parse_status(MODEL_BOV950, REAL_OVEN_PREHEATING, NOW)
+        heated = {**REAL_OVEN_PREHEATING, "heater": {**REAL_OVEN_PREHEATING["heater"], "state": 2}}
+        cooking = parse_status(MODEL_BOV950, heated, NOW, previous=preheating)
+        assert (cooking.state, cooking.preheat_pct) == (CookState.COOKING, 100)
+        # The same report again, as when the time left is counted down between reports.
+        again = parse_status(MODEL_BOV950, heated, NOW + timedelta(seconds=30), previous=cooking)
+        assert again.preheat_pct == 100
+        idle = parse_status(MODEL_BOV950, REAL_OVEN_IDLE, NOW, previous=again)
+        assert idle.preheat_pct == 0
+
+    def test_an_error_holds_it(self) -> None:
+        """An error doesn't end a preheat, so Preheat stays where it got to."""
+        preheating = parse_status(MODEL_BOV950, REAL_OVEN_PREHEATING, NOW)
+        door = {**REAL_OVEN_PREHEATING, "errors": [{"code": 29101, "ts": 1}]}
+        error = parse_status(MODEL_BOV950, door, NOW, previous=preheating)
+        assert (error.state, error.preheat_pct) == (CookState.ERROR, 49)
+        # An error between cooks isn't a cook.
+        idle_error = parse_status(MODEL_BOV950, {**REAL_OVEN_IDLE, "errors": [{"code": 29101, "ts": 1}]})
+        assert (idle_error.state, idle_error.error_during_cook, idle_error.preheat_pct) == (
+            CookState.ERROR, False, 0,
+        )
 
     def test_joule_turbo(self) -> None:
         shadow = {"state": "active", "heater": {"state": 1, "cur_temp": 28.5, "temp_sp": 57}}
@@ -857,7 +905,7 @@ class TestPreheat:
         # Once it's ready, the start is forgotten.
         heated = {**cold, "state": "virtualButtonPress", "currentStepState": "done", "heater": {**cold["heater"], "state": 2}}
         ready = parse_status(MODEL_BOV950, heated, NOW + timedelta(seconds=300), previous=last)
-        assert (ready.state, ready.preheat_pct, ready.preheat_started) == (CookState.READY, None, None)
+        assert (ready.state, ready.preheat_pct, ready.preheat_started) == (CookState.READY, 100, None)
 
 
 class TestAutoStart:

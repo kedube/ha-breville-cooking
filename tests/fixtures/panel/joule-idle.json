@@ -175,7 +175,7 @@
     },
     "sensor.countertop_preheat": {
       "entity_id": "sensor.countertop_preheat",
-      "state": "unknown",
+      "state": "0",
       "attributes": {
         "unit_of_measurement": "%",
         "friendly_name": "Countertop Preheat"

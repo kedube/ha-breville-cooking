@@ -358,7 +358,7 @@ async def test_oven_preheat_counts_its_time_limit(
         4, state="virtualButtonPress", currentStepState="done", heater={**cold, "state": 2, "cur_temp": 95},
     ))
     assert hass.states.get("sensor.kitchen_oven_status").state == "ready"
-    assert hass.states.get("sensor.kitchen_oven_preheat").state == "unknown"
+    assert hass.states.get("sensor.kitchen_oven_preheat").state == "100"
     await hass.config_entries.async_unload(entry.entry_id)
 
 
@@ -674,11 +674,18 @@ async def test_frozen_food_switch(
 async def test_preheat_sensor(
     hass: HomeAssistant, entry: MockConfigEntry, socket: FakeSocket
 ) -> None:
+    await push(hass, socket, csj("IDLE", 0))
+    assert hass.states.get("sensor.countertop_preheat").state == "0"
     await push(hass, socket, csj("ACTIVE", 1, bathTemp=28))
     preheat = hass.states.get("sensor.countertop_preheat")
     assert (preheat.state, preheat.attributes["unit_of_measurement"]) == ("50", "%")
+    # Preheated: full until the cook ends.
     await push(hass, socket, csj("ACTIVE", 2))
-    assert hass.states.get("sensor.countertop_preheat").state == "unknown"
+    assert hass.states.get("sensor.countertop_preheat").state == "100"
+    await push(hass, socket, csj("ACTIVE", 3, timeRemaining=200))
+    assert hass.states.get("sensor.countertop_preheat").state == "100"
+    await push(hass, socket, csj("IDLE", 0))
+    assert hass.states.get("sensor.countertop_preheat").state == "0"
     await hass.config_entries.async_unload(entry.entry_id)
 
 

@@ -194,7 +194,7 @@ Every appliance has:
 | Cooking | Binary sensor | On from the start of a cook to its end, including preheating and waiting for the food. |
 | Problem | Binary sensor | On while the appliance reports an error. An error during a cook leaves the cook open, and **Cook** on, until you stop it. |
 | Error | Sensor (diagnostic) | The error, such as Low water level or Tipped over. |
-| Preheat | Sensor | How far preheating has got, in percent, from the temperature, as the Breville+ app works it out. An oven also ends preheating after 5 minutes, so once Home Assistant has seen it start, its Preheat counts that time too. It never goes back during a preheat. Unknown when the appliance isn't preheating. |
+| Preheat | Sensor | How far preheating has got, in percent, from the temperature, as the Breville+ app works it out. An oven also ends preheating after 5 minutes, so once Home Assistant has seen it start, its Preheat counts that time too. It never goes back during a preheat. 0% with no cook running, and 100% from the end of preheating until the cook ends. Unknown during a cook Home Assistant didn't see preheat, such as a broil or one already under way when Home Assistant started. |
 | Target temperature | Number | The temperature for the next cook, or of the running one. |
 | Cook time | Number | The timer in minutes, for the next cook or the running one. For sous vide, 0 holds the temperature until you stop it. While an oven preheats it's unknown, because the oven only reports its timer once preheating is done. |
 | Cook | Switch | Turn on to start a cook with these settings, and off to stop it. |
