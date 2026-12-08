@@ -6,6 +6,8 @@ in `custom_components/breville_cooking/manifest.json`. Add entries under
 version's, and publishes it as the release notes' Highlights.
 
 ## Unreleased
+
+## 0.18 — 2026-12-08
 - **Preheat shows 0% with no cook running, and 100% once preheating is done.**
   It was unknown whenever the appliance wasn't preheating, so once a cook
   reached temperature it looked like something was wrong. It's now unknown
